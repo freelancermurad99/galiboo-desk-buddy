@@ -8,6 +8,7 @@ export type RoboState =
   | 'cozy'
   | 'shy'
   | 'happy'
+  | 'angry'
   | 'waving'
   | 'dancing'
   | 'playful'
@@ -90,8 +91,14 @@ export const STATE_DEFINITIONS: Record<RoboState, StateDefinition> = {
   },
   happy: {
     priority: 4,
-    durationMs: 1450,
+    durationMs: 1650,
     cooldownMs: 420,
+    nextState: 'idle',
+  },
+  angry: {
+    priority: 5,
+    durationMs: 2100,
+    cooldownMs: 1200,
     nextState: 'idle',
   },
   playful: {

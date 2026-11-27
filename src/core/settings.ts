@@ -80,7 +80,7 @@ export const DEFAULT_SETTINGS: GalibooSettings = {
   motionSensitivity: 5,
   cameraEnabled: false,
   micEnabled: false,
-  soundEnabled: false,
+  soundEnabled: true,
   wakeLockEnabled: false,
   showStatusHud: true,
   clockIdleSeconds: 20,

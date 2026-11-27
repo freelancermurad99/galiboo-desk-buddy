@@ -2,6 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeCompanionMind } from './companionMind';
 import {
+  extractFaceDescriptor,
+  loadFaceProfiles,
+  matchFaceProfile,
+  removeFaceProfile,
+  upsertFaceProfile,
+} from './faceProfiles';
+import {
   advanceState,
   createInitialMachine,
   pickNextIdleBehavior,
@@ -410,4 +417,61 @@ test('settings persists accentTheme, status HUD, clockIdleSeconds, clock24Hour, 
 
   const reset = resetSettings(storage);
   assert.deepEqual(reset, DEFAULT_SETTINGS);
+});
+
+test('faceProfiles extracts descriptors, persists profiles, and matches recognized people locally', () => {
+  const storage = createMemoryStorage();
+  const w = 16;
+  const h = 16;
+  const rgbaA = new Uint8ClampedArray(w * h * 4);
+  const rgbaB = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const off = (y * w + x) * 4;
+      rgbaA[off] = 140 + x * 5;
+      rgbaA[off + 1] = 110 + y * 4;
+      rgbaA[off + 2] = 90;
+      rgbaA[off + 3] = 255;
+
+      rgbaB[off] = 220 - y * 6;
+      rgbaB[off + 1] = 90 + x * 2;
+      rgbaB[off + 2] = 160;
+      rgbaB[off + 3] = 255;
+    }
+  }
+
+  const box = { x: 2, y: 2, w: 12, h: 12 };
+  const descA = extractFaceDescriptor(rgbaA, w, h, box);
+  const descB = extractFaceDescriptor(rgbaB, w, h, box);
+  assert.ok(descA && descA.length === 80);
+  assert.ok(descB && descB.length === 80);
+
+  let profiles = upsertFaceProfile([], 'Galib', descA, storage);
+  profiles = upsertFaceProfile(profiles, 'Murad', descB, storage);
+  assert.equal(loadFaceProfiles(storage).length, 2);
+
+  const matchA = matchFaceProfile(descA, profiles);
+  assert.equal(matchA.profile?.name, 'Galib');
+  assert.ok(matchA.similarity > 0.99);
+
+  const matchB = matchFaceProfile(descB, profiles);
+  assert.equal(matchB.profile?.name, 'Murad');
+
+  const afterRemove = removeFaceProfile(profiles, profiles[0].id, storage);
+  assert.equal(afterRemove.length, 1);
+
+  const greetingMind = computeCompanionMind({
+    state: 'waving',
+    cameraActive: true,
+    cameraSceneSummary: 'Seeing you (center)',
+    lastVisionEvent: 'face_appeared',
+    micActive: true,
+    lastHeardWord: null,
+    lastTriggerSource: 'Seeing Galib',
+    recognizedPerson: 'Galib',
+    greetingBanner: 'Hi Galib! How are you?',
+    sequenceId: 4,
+  });
+  assert.equal(greetingMind.thinking, 'Hi Galib! How are you?');
+  assert.equal(greetingMind.moodLabel, 'Hi Galib!');
 });

@@ -1,5 +1,6 @@
 export type RoboSoundKind =
   | 'happy'
+  | 'angry'
   | 'playful'
   | 'affectionate'
   | 'surprised'
@@ -12,11 +13,13 @@ export type RoboSoundKind =
   | 'cozy'
   | 'shy'
   | 'searching'
+  | 'greeting'
   | 'galiboo_special';
 
 let sharedAudioCtx: AudioContext | null = null;
+let sharedCompressor: DynamicsCompressorNode | null = null;
 
-function getAudioContext(): AudioContext | null {
+function getAudioContext(): { ctx: AudioContext; destination: AudioNode } | null {
   if (typeof window === 'undefined') {
     return null;
   }
@@ -29,6 +32,13 @@ function getAudioContext(): AudioContext | null {
   if (!sharedAudioCtx) {
     try {
       sharedAudioCtx = new AudioCtx();
+      sharedCompressor = sharedAudioCtx.createDynamicsCompressor();
+      sharedCompressor.threshold.setValueAtTime(-14, sharedAudioCtx.currentTime);
+      sharedCompressor.knee.setValueAtTime(18, sharedAudioCtx.currentTime);
+      sharedCompressor.ratio.setValueAtTime(6, sharedAudioCtx.currentTime);
+      sharedCompressor.attack.setValueAtTime(0.005, sharedAudioCtx.currentTime);
+      sharedCompressor.release.setValueAtTime(0.12, sharedAudioCtx.currentTime);
+      sharedCompressor.connect(sharedAudioCtx.destination);
     } catch {
       return null;
     }
@@ -36,17 +46,25 @@ function getAudioContext(): AudioContext | null {
   if (sharedAudioCtx.state === 'suspended') {
     sharedAudioCtx.resume().catch(() => {});
   }
-  return sharedAudioCtx;
+  return {
+    ctx: sharedAudioCtx,
+    destination: sharedCompressor ?? sharedAudioCtx.destination,
+  };
+}
+
+export function unlockAudioEngine(): void {
+  getAudioContext();
 }
 
 function playTone(
   ctx: AudioContext,
+  destination: AudioNode,
   startFreq: number,
   endFreq: number,
   startOffset: number,
   duration: number,
   type: OscillatorType = 'sine',
-  peakGain = 0.06
+  peakGain = 0.28
 ): void {
   const now = ctx.currentTime + startOffset;
   const osc = ctx.createOscillator();
@@ -57,11 +75,11 @@ function playTone(
   osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), now + duration);
 
   gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.linearRampToValueAtTime(peakGain, now + Math.min(0.02, duration * 0.25));
+  gain.gain.linearRampToValueAtTime(peakGain, now + Math.min(0.018, duration * 0.22));
   gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
   osc.connect(gain);
-  gain.connect(ctx.destination);
+  gain.connect(destination);
 
   osc.start(now);
   osc.stop(now + duration + 0.02);
@@ -71,75 +89,109 @@ export function playRoboSound(kind: RoboSoundKind, enabled: boolean): void {
   if (!enabled) {
     return;
   }
-  const ctx = getAudioContext();
-  if (!ctx) {
+  const audio = getAudioContext();
+  if (!audio) {
     return;
   }
+  const { ctx, destination } = audio;
 
   try {
     switch (kind) {
       case 'happy':
-        playTone(ctx, 520, 780, 0, 0.11, 'sine', 0.055);
-        playTone(ctx, 740, 1020, 0.09, 0.13, 'sine', 0.05);
+        playTone(ctx, destination, 520, 820, 0, 0.13, 'triangle', 0.28);
+        playTone(ctx, destination, 760, 1120, 0.1, 0.16, 'sine', 0.3);
+        break;
+      case 'angry':
+        playTone(ctx, destination, 240, 155, 0, 0.16, 'sawtooth', 0.22);
+        playTone(ctx, destination, 200, 130, 0.14, 0.18, 'triangle', 0.26);
+        break;
+      case 'greeting':
+        playTone(ctx, destination, 587.33, 783.99, 0, 0.12, 'sine', 0.28);
+        playTone(ctx, destination, 783.99, 1046.5, 0.1, 0.16, 'triangle', 0.26);
         break;
       case 'playful':
-        playTone(ctx, 640, 880, 0, 0.075, 'triangle', 0.045);
-        playTone(ctx, 820, 620, 0.08, 0.075, 'triangle', 0.045);
-        playTone(ctx, 700, 980, 0.16, 0.09, 'sine', 0.045);
+        playTone(ctx, destination, 640, 900, 0, 0.085, 'triangle', 0.26);
+        playTone(ctx, destination, 840, 620, 0.09, 0.085, 'triangle', 0.26);
+        playTone(ctx, destination, 700, 1040, 0.18, 0.12, 'sine', 0.28);
         break;
       case 'affectionate':
-        playTone(ctx, 440, 560, 0, 0.18, 'sine', 0.045);
-        playTone(ctx, 560, 660, 0.15, 0.22, 'sine', 0.04);
+        playTone(ctx, destination, 440, 587, 0, 0.2, 'sine', 0.26);
+        playTone(ctx, destination, 587, 740, 0.16, 0.24, 'triangle', 0.24);
         break;
       case 'surprised':
-        playTone(ctx, 460, 920, 0, 0.12, 'sine', 0.05);
+        playTone(ctx, destination, 460, 980, 0, 0.14, 'triangle', 0.3);
         break;
       case 'dazzled':
-        playTone(ctx, 980, 540, 0, 0.11, 'triangle', 0.05);
-        playTone(ctx, 880, 620, 0.11, 0.1, 'sine', 0.04);
+        playTone(ctx, destination, 980, 540, 0, 0.12, 'triangle', 0.26);
+        playTone(ctx, destination, 880, 620, 0.11, 0.12, 'sine', 0.24);
         break;
       case 'cozy':
-        playTone(ctx, 392, 329.6, 0, 0.22, 'sine', 0.038);
-        playTone(ctx, 329.6, 261.6, 0.2, 0.26, 'sine', 0.035);
+        playTone(ctx, destination, 392, 329.6, 0, 0.22, 'sine', 0.22);
+        playTone(ctx, destination, 329.6, 261.6, 0.2, 0.26, 'sine', 0.2);
         break;
       case 'shy':
-        playTone(ctx, 587, 740, 0, 0.1, 'sine', 0.042);
-        playTone(ctx, 740, 659, 0.11, 0.14, 'sine', 0.04);
+        playTone(ctx, destination, 587, 760, 0, 0.11, 'sine', 0.24);
+        playTone(ctx, destination, 760, 659, 0.11, 0.16, 'sine', 0.24);
         break;
       case 'searching':
-        playTone(ctx, 440, 580, 0, 0.16, 'sine', 0.04);
-        playTone(ctx, 420, 560, 0.22, 0.16, 'sine', 0.038);
+        playTone(ctx, destination, 440, 580, 0, 0.16, 'sine', 0.22);
+        playTone(ctx, destination, 420, 560, 0.22, 0.16, 'sine', 0.22);
         break;
       case 'startled':
-        playTone(ctx, 780, 420, 0, 0.14, 'triangle', 0.055);
-        playTone(ctx, 520, 960, 0.08, 0.12, 'sine', 0.05);
+        playTone(ctx, destination, 780, 400, 0, 0.15, 'triangle', 0.3);
+        playTone(ctx, destination, 520, 980, 0.08, 0.14, 'sine', 0.28);
         break;
       case 'bounce':
-        playTone(ctx, 210, 95, 0, 0.12, 'sine', 0.065);
-        playTone(ctx, 165, 110, 0.16, 0.08, 'sine', 0.035);
+        playTone(ctx, destination, 210, 90, 0, 0.14, 'sine', 0.34);
+        playTone(ctx, destination, 165, 105, 0.16, 0.1, 'sine', 0.24);
         break;
       case 'recover':
-        playTone(ctx, 360, 580, 0, 0.15, 'sine', 0.045);
-        playTone(ctx, 580, 740, 0.16, 0.14, 'sine', 0.045);
+        playTone(ctx, destination, 360, 580, 0, 0.15, 'triangle', 0.26);
+        playTone(ctx, destination, 580, 780, 0.16, 0.16, 'sine', 0.26);
         break;
       case 'waving':
-        playTone(ctx, 580, 860, 0, 0.1, 'sine', 0.05);
-        playTone(ctx, 860, 1140, 0.11, 0.14, 'sine', 0.05);
+        playTone(ctx, destination, 580, 880, 0, 0.11, 'triangle', 0.28);
+        playTone(ctx, destination, 880, 1180, 0.11, 0.16, 'sine', 0.28);
         break;
       case 'dancing':
-        playTone(ctx, 440, 554, 0, 0.09, 'triangle', 0.045);
-        playTone(ctx, 554, 659, 0.12, 0.09, 'triangle', 0.045);
-        playTone(ctx, 659, 880, 0.24, 0.12, 'sine', 0.05);
+        playTone(ctx, destination, 440, 554, 0, 0.1, 'triangle', 0.26);
+        playTone(ctx, destination, 554, 659, 0.12, 0.1, 'triangle', 0.26);
+        playTone(ctx, destination, 659, 880, 0.24, 0.14, 'sine', 0.3);
         break;
       case 'galiboo_special':
         // Signature 4-note ascending "Ga-li-boo!" melodic chime
-        playTone(ctx, 523.25, 587.33, 0, 0.11, 'sine', 0.06);
-        playTone(ctx, 659.25, 783.99, 0.1, 0.12, 'sine', 0.06);
-        playTone(ctx, 783.99, 1046.5, 0.21, 0.18, 'sine', 0.065);
-        playTone(ctx, 1046.5, 1318.5, 0.34, 0.26, 'triangle', 0.045);
+        playTone(ctx, destination, 523.25, 587.33, 0, 0.12, 'triangle', 0.3);
+        playTone(ctx, destination, 659.25, 783.99, 0.1, 0.13, 'triangle', 0.3);
+        playTone(ctx, destination, 783.99, 1046.5, 0.21, 0.2, 'sine', 0.32);
+        playTone(ctx, destination, 1046.5, 1318.5, 0.34, 0.28, 'triangle', 0.28);
         break;
     }
   } catch {
     // Ignore audio synthesis exceptions cleanly
+  }
+}
+
+/**
+ * Speaks a short greeting aloud using the browser's on-device Web Speech Synthesis API.
+ */
+export function speakRoboVoice(text: string, enabled: boolean): void {
+  if (!enabled || !text.trim() || typeof window === 'undefined') {
+    return;
+  }
+  const synth = window.speechSynthesis;
+  if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {
+    return;
+  }
+
+  try {
+    synth.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'en-US';
+    utter.volume = 1;
+    utter.rate = 1.02;
+    utter.pitch = 1.15;
+    synth.speak(utter);
+  } catch {
+    // Gracefully ignore speech synthesis blocks
   }
 }

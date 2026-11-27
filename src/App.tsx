@@ -16,12 +16,18 @@ import {
   type PhysicsPose,
 } from './core/physics';
 import {
+  loadFaceProfiles,
+  removeFaceProfile,
+  upsertFaceProfile,
+  type FaceProfile,
+} from './core/faceProfiles';
+import {
   loadSettings,
   resetSettings,
   saveSettings,
   type GalibooSettings,
 } from './core/settings';
-import { playRoboSound } from './core/sound';
+import { playRoboSound, speakRoboVoice, unlockAudioEngine } from './core/sound';
 import {
   advanceState,
   createInitialMachine,
@@ -33,7 +39,7 @@ import {
   type RoboState,
   type StateMachineSnapshot,
 } from './core/stateMachine';
-import type { VisionEventKind } from './core/visionEngine';
+import type { VisionEventKind, WaveSide } from './core/visionEngine';
 import type { AudioEventResult, VoiceCommandKind } from './core/voiceCommands';
 import { useCameraVision, type VisionEventPayload } from './hooks/useCameraVision';
 import { useMotionSensors } from './hooks/useMotionSensors';
@@ -74,6 +80,11 @@ export function App() {
   const [clockTime, setClockTime] = useState<ClockDisplayData>(() =>
     formatClockDisplay(new Date(), loadSettings(typeof window !== 'undefined' ? window.localStorage : null).clock24Hour)
   );
+  const [faceProfiles, setFaceProfiles] = useState<FaceProfile[]>(() =>
+    loadFaceProfiles(typeof window !== 'undefined' ? window.localStorage : null)
+  );
+  const [waveSide, setWaveSide] = useState<WaveSide>('right');
+  const [greetingBanner, setGreetingBanner] = useState<string | null>(null);
   const [lastVisionEvent, setLastVisionEvent] = useState<VisionEventKind>('none');
   const [lastTriggerSource, setLastTriggerSource] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -106,6 +117,7 @@ export function App() {
   const dimTimerRef = useRef<number | null>(null);
   const immersiveRevealTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
+  const greetingTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     machineRef.current = machine;
@@ -157,10 +169,16 @@ export function App() {
 
   useEffect(() => {
     bumpControlsVisibility();
+    const unlock = () => unlockAudioEngine();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
     return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
       if (dimTimerRef.current !== null) window.clearTimeout(dimTimerRef.current);
       if (immersiveRevealTimerRef.current !== null) window.clearTimeout(immersiveRevealTimerRef.current);
       if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+      if (greetingTimerRef.current !== null) window.clearTimeout(greetingTimerRef.current);
     };
   }, [bumpControlsVisibility]);
 
@@ -263,6 +281,7 @@ export function App() {
       const soundEnabled = settingsRef.current.soundEnabled;
       if (
         target === 'happy' ||
+        target === 'angry' ||
         target === 'playful' ||
         target === 'affectionate' ||
         target === 'surprised' ||
@@ -497,16 +516,29 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [machine.state, machine.sequenceId, pageHidden, dispatchRoboState]);
 
-  // Shared live gaze updater (used by Camera Face Tracking & subtle DeviceOrientation tilt)
+  // Shared live gaze & head tracker (follows you continuously across active states!)
   const applyAmbientGaze = useCallback((nextGaze: GazeVector) => {
+    const st = machineRef.current.state;
     if (
-      (machineRef.current.state !== 'idle' && machineRef.current.state !== 'listening') ||
-      reducedMotionRef.current
+      reducedMotionRef.current ||
+      st === 'clock' ||
+      st === 'startled' ||
+      st === 'falling' ||
+      st === 'recovering' ||
+      st === 'sleepy'
     ) {
       return;
     }
     setMachine((prev) => {
-      if (prev.state !== 'idle' && prev.state !== 'listening') return prev;
+      if (
+        prev.state === 'clock' ||
+        prev.state === 'startled' ||
+        prev.state === 'falling' ||
+        prev.state === 'recovering' ||
+        prev.state === 'sleepy'
+      ) {
+        return prev;
+      }
       const next = { ...prev, gaze: nextGaze };
       machineRef.current = next;
       return next;
@@ -522,19 +554,73 @@ export function App() {
     onTiltGaze: applyAmbientGaze,
   });
 
-  // 2. Camera Vision Hook (10 rich local camera reactions!)
+  const showGreeting = useCallback((text: string) => {
+    setGreetingBanner(text);
+    if (greetingTimerRef.current !== null) {
+      window.clearTimeout(greetingTimerRef.current);
+    }
+    greetingTimerRef.current = window.setTimeout(() => {
+      setGreetingBanner(null);
+      greetingTimerRef.current = null;
+    }, 4200);
+  }, []);
+
+  const handlePersonDetected = useCallback(
+    (personName: string | null) => {
+      const greeting = personName
+        ? `Hi ${personName}! How are you?`
+        : 'Hi friend! How are you?';
+      showGreeting(greeting);
+      playRoboSound('greeting', settingsRef.current.soundEnabled);
+      speakRoboVoice(greeting, settingsRef.current.soundEnabled);
+      dispatchRoboState('waving', {
+        isUserInteraction: true,
+        antennaTwitch: true,
+        awardBond: 1,
+        triggerSource: personName ? `Seeing ${personName}` : 'New face!',
+      });
+    },
+    [showGreeting, dispatchRoboState]
+  );
+
+  // 2. Camera Vision Hook (expressions, instant head/eye tracking, wave mirroring & face greetings)
   const handleVisionEvent = useCallback(
     (payload: VisionEventPayload) => {
-      const { event, faceX, sceneSummary } = payload;
+      const { event, faceX, waveSide: detectedWaveSide, sceneSummary } = payload;
       switch (event) {
-        case 'wave_detected':
-          dispatchRoboState('waving', {
+        case 'happy_face':
+          dispatchRoboState('happy', {
             isUserInteraction: true,
-            gaze: { x: 0, y: -0.05 },
             antennaTwitch: true,
             awardBond: 2,
             visionEvent: event,
-            triggerSource: 'Spotted your hand wave!',
+            triggerSource: 'Happy smile!',
+          });
+          break;
+        case 'angry_face':
+          dispatchRoboState('angry', {
+            isUserInteraction: true,
+            antennaTwitch: true,
+            visionEvent: event,
+            triggerSource: 'Angry face!',
+          });
+          break;
+        case 'general_face':
+          dispatchRoboState('curious', {
+            isUserInteraction: true,
+            visionEvent: event,
+            triggerSource: 'Seeing you',
+          });
+          break;
+        case 'wave_detected':
+          setWaveSide(detectedWaveSide === 'none' ? 'right' : detectedWaveSide);
+          dispatchRoboState('waving', {
+            isUserInteraction: true,
+            gaze: { x: faceX * 0.5, y: -0.05 },
+            antennaTwitch: true,
+            awardBond: 2,
+            visionEvent: event,
+            triggerSource: 'Hand wave!',
           });
           break;
         case 'bright_flash':
@@ -542,7 +628,7 @@ export function App() {
             isUserInteraction: true,
             gaze: { x: 0, y: -0.15 },
             visionEvent: event,
-            triggerSource: 'Sudden bright light!',
+            triggerSource: 'Bright light!',
           });
           break;
         case 'dark_room':
@@ -550,7 +636,7 @@ export function App() {
             isUserInteraction: true,
             gaze: { x: 0, y: 0.1 },
             visionEvent: event,
-            triggerSource: 'Dark room / lens covered',
+            triggerSource: 'Dark room',
           });
           break;
         case 'sudden_motion':
@@ -559,17 +645,18 @@ export function App() {
             gaze: { x: faceX * 0.5, y: -0.15 },
             antennaTwitch: true,
             visionEvent: event,
-            triggerSource: 'Fast sudden movement!',
+            triggerSource: 'Fast motion!',
           });
           break;
         case 'big_movement':
+          setWaveSide('both');
           dispatchRoboState('dancing', {
             isUserInteraction: true,
             gaze: { x: 0, y: 0 },
             antennaTwitch: true,
             awardBond: 2,
             visionEvent: event,
-            triggerSource: 'Lively movement / dancing!',
+            triggerSource: 'Dancing!',
           });
           break;
         case 'face_appeared':
@@ -578,7 +665,7 @@ export function App() {
             antennaTwitch: true,
             awardBond: 1,
             visionEvent: event,
-            triggerSource: 'Peek-a-boo! Spotted you',
+            triggerSource: 'Spotted you!',
           });
           break;
         case 'face_left':
@@ -586,7 +673,7 @@ export function App() {
             isUserInteraction: false,
             gaze: { x: -0.65, y: 0 },
             visionEvent: event,
-            triggerSource: 'You stepped out of view',
+            triggerSource: 'Stepped away',
           });
           break;
         case 'close_up':
@@ -595,7 +682,7 @@ export function App() {
             gaze: { x: 0, y: 0 },
             awardBond: 1,
             visionEvent: event,
-            triggerSource: 'You leaned in super close',
+            triggerSource: 'Super close!',
           });
           break;
         case 'staring_contest':
@@ -604,7 +691,7 @@ export function App() {
             gaze: { x: 0, y: 0 },
             awardBond: 1,
             visionEvent: event,
-            triggerSource: 'Long eye contact',
+            triggerSource: 'Eye contact',
           });
           break;
         case 'side_peek':
@@ -624,8 +711,10 @@ export function App() {
   const camera = useCameraVision({
     enabled: settings.cameraEnabled,
     paused: pageHidden,
+    faceProfiles,
     onGaze: applyAmbientGaze,
     onEvent: handleVisionEvent,
+    onPersonDetected: handlePersonDetected,
   });
 
   useEffect(() => {
@@ -720,6 +809,8 @@ export function App() {
         micActive: voice.status === 'active',
         lastHeardWord: voice.lastHeardWord,
         lastTriggerSource,
+        recognizedPerson: camera.recognizedName,
+        greetingBanner,
         sequenceId: machine.sequenceId,
       }),
     [
@@ -727,6 +818,8 @@ export function App() {
       machine.sequenceId,
       camera.status,
       camera.sceneSummary,
+      camera.recognizedName,
+      greetingBanner,
       lastVisionEvent,
       voice.status,
       voice.lastHeardWord,
@@ -925,13 +1018,40 @@ export function App() {
     }
   }, [pwa, showNotice]);
 
+  const handleSaveFaceProfile = useCallback(
+    (name: string) => {
+      const descriptor = camera.captureFaceDescriptor();
+      if (!descriptor) {
+        showNotice('Look directly at the camera first');
+        return;
+      }
+      setFaceProfiles((prev) => upsertFaceProfile(prev, name, descriptor, window.localStorage));
+      const greeting = `Hi ${name.trim()}! How are you?`;
+      showGreeting(greeting);
+      playRoboSound('greeting', settingsRef.current.soundEnabled);
+      speakRoboVoice(greeting, settingsRef.current.soundEnabled);
+      showNotice(`Saved face for ${name.trim()}`);
+    },
+    [camera, showGreeting, showNotice]
+  );
+
+  const handleRemoveFaceProfile = useCallback(
+    (id: string) => {
+      setFaceProfiles((prev) => removeFaceProfile(prev, id, window.localStorage));
+      showNotice('Removed saved face');
+    },
+    [showNotice]
+  );
+
   const handlePreviewVisionEvent = useCallback(
     (event: Exclude<VisionEventKind, 'none'>) => {
       bumpControlsVisibility();
       handleVisionEvent({
         event,
         faceX: event === 'side_peek' ? 0.75 : 0,
-        sceneSummary: 'Previewed camera reaction',
+        waveSide: 'right',
+        expression: event === 'angry_face' ? 'angry' : event === 'happy_face' ? 'happy' : 'neutral',
+        sceneSummary: 'Previewed reaction',
       });
     },
     [bumpControlsVisibility, handleVisionEvent]
@@ -1167,6 +1287,7 @@ export function App() {
         mind={companionMind}
         accentTheme={settings.accentTheme}
         isClockMode={machine.state === 'clock'}
+        priorityBanner={Boolean(greetingBanner)}
       />
 
       {/* Accessible transient status feedback (positioned cleanly below status HUD to prevent overlap) */}
@@ -1187,6 +1308,7 @@ export function App() {
         accentTheme={settings.accentTheme}
         scale={settings.scale}
         gaze={machine.gaze}
+        waveSide={waveSide}
         antennaTwitch={machine.antennaTwitch}
         physicsPose={physicsPose}
         pixelDrift={pixelDrift}
@@ -1241,6 +1363,8 @@ export function App() {
         cameraStatus={camera.status}
         faceVisible={camera.faceVisible}
         cameraSceneSummary={camera.sceneSummary}
+        faceProfiles={faceProfiles}
+        recognizedName={camera.recognizedName}
         micSupported={voice.micSupported}
         speechSupported={voice.speechSupported}
         micStatus={voice.status}
@@ -1260,6 +1384,8 @@ export function App() {
         onToggleCamera={handleToggleCamera}
         onToggleMic={handleToggleMic}
         onToggleClockMode={handleToggleClockMode}
+        onSaveFaceProfile={handleSaveFaceProfile}
+        onRemoveFaceProfile={handleRemoveFaceProfile}
         onPreviewVisionEvent={handlePreviewVisionEvent}
         onTestShake={() => triggerShakeReaction(Math.random() > 0.5 ? 1 : -1, 0.85)}
         onCallGaliboo={triggerGalibooSpecial}

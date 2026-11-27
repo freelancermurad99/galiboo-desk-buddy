@@ -1,8 +1,11 @@
+import type { FaceBox } from './faceProfiles';
 import type { GazeVector } from './stateMachine';
 
 export type LightingLevel = 'dark' | 'dim' | 'normal' | 'bright';
 export type SceneWarmth = 'warm' | 'neutral' | 'cool';
 export type FaceZone = 'left' | 'center' | 'right' | 'none';
+export type FacialExpression = 'neutral' | 'happy' | 'angry';
+export type WaveSide = 'left' | 'right' | 'both' | 'none';
 
 export type VisionEventKind =
   | 'none'
@@ -15,7 +18,10 @@ export type VisionEventKind =
   | 'dark_room'
   | 'bright_flash'
   | 'staring_contest'
-  | 'side_peek';
+  | 'side_peek'
+  | 'happy_face'
+  | 'angry_face'
+  | 'general_face';
 
 export interface VisionFrameAnalysis {
   faceDetected: boolean;
@@ -23,6 +29,9 @@ export interface VisionFrameAnalysis {
   faceY: number; // -1 (up) to 1 (down)
   faceCoverage: number; // 0..1 fraction of frame showing face/skin
   faceZone: FaceZone;
+  faceBox?: FaceBox | null;
+  expression?: FacialExpression;
+  waveSide?: WaveSide;
   isCloseUp: boolean;
   motionScore: number; // 0..1 overall frame motion
   leftZoneMotion: number;
@@ -52,6 +61,12 @@ export interface WaveTrackerState {
   lastBrightFlashAt: number;
   lastStaringAt: number;
   lastSidePeekAt: number;
+  lastHappyFaceAt: number;
+  lastAngryFaceAt: number;
+  lastGeneralFaceAt: number;
+  happyFrames: number;
+  angryFrames: number;
+  neutralFrames: number;
   prevAvgLuma: number | null;
   prevMotionScore: number;
   bigMotionFrames: number;
@@ -61,6 +76,8 @@ export interface WaveTrackerState {
 export interface VisionEventOutput {
   gaze: GazeVector | null;
   event: VisionEventKind;
+  waveSide: WaveSide;
+  expression: FacialExpression;
   sceneSummary: string;
   nextTracker: WaveTrackerState;
 }
@@ -84,6 +101,12 @@ export function createWaveTrackerState(): WaveTrackerState {
     lastBrightFlashAt: -Infinity,
     lastStaringAt: -Infinity,
     lastSidePeekAt: -Infinity,
+    lastHappyFaceAt: -Infinity,
+    lastAngryFaceAt: -Infinity,
+    lastGeneralFaceAt: -Infinity,
+    happyFrames: 0,
+    angryFrames: 0,
+    neutralFrames: 0,
     prevAvgLuma: null,
     prevMotionScore: 0,
     bigMotionFrames: 0,
@@ -107,6 +130,101 @@ export function isSkinTonePixel(r: number, g: number, b: number): boolean {
   return cb >= 74 && cb <= 133 && cr >= 133 && cr <= 179;
 }
 
+/**
+ * Lightweight on-device facial expression estimator operating on the face bounding box.
+ * Compares brow-furrow shadow density vs cheek/mouth-lift contrast to distinguish
+ * happy (smiling), angry (furrowed brow / tense), and neutral (general) faces.
+ */
+export function estimateFacialExpression(
+  luma: Uint8Array,
+  width: number,
+  height: number,
+  box: FaceBox | null
+): FacialExpression {
+  if (!box || box.w < 8 || box.h < 8) {
+    return 'neutral';
+  }
+
+  const x0 = Math.max(0, Math.floor(box.x));
+  const y0 = Math.max(0, Math.floor(box.y));
+  const bw = Math.min(width - x0, Math.floor(box.w));
+  const bh = Math.min(height - y0, Math.floor(box.h));
+  if (bw < 8 || bh < 8) {
+    return 'neutral';
+  }
+
+  const regionStats = (
+    rx0: number,
+    ry0: number,
+    rx1: number,
+    ry1: number
+  ): { mean: number; std: number; brightRatio: number; darkRatio: number } => {
+    const sx = x0 + Math.floor(bw * rx0);
+    const ex = Math.max(sx + 1, x0 + Math.floor(bw * rx1));
+    const sy = y0 + Math.floor(bh * ry0);
+    const ey = Math.max(sy + 1, y0 + Math.floor(bh * ry1));
+
+    let sum = 0;
+    let sumSq = 0;
+    let count = 0;
+    for (let y = sy; y < ey; y++) {
+      for (let x = sx; x < ex; x++) {
+        const v = luma[y * width + x];
+        sum += v;
+        sumSq += v * v;
+        count++;
+      }
+    }
+    if (count === 0) return { mean: 128, std: 0, brightRatio: 0, darkRatio: 0 };
+    const mean = sum / count;
+    const variance = Math.max(0, sumSq / count - mean * mean);
+    const std = Math.sqrt(variance);
+
+    let bright = 0;
+    let dark = 0;
+    for (let y = sy; y < ey; y++) {
+      for (let x = sx; x < ex; x++) {
+        const v = luma[y * width + x];
+        if (v > mean + 22) bright++;
+        if (v < mean - 22) dark++;
+      }
+    }
+    return {
+      mean,
+      std,
+      brightRatio: bright / count,
+      darkRatio: dark / count,
+    };
+  };
+
+  const forehead = regionStats(0.25, 0.08, 0.75, 0.24);
+  const browCenter = regionStats(0.32, 0.24, 0.68, 0.4);
+  const cheeks = regionStats(0.16, 0.46, 0.84, 0.64);
+  const mouth = regionStats(0.24, 0.65, 0.76, 0.86);
+
+  // Smile: bright teeth / wide high-contrast mouth band + lifted bright cheeks
+  const mouthContrast = mouth.std;
+  const smileScore =
+    (mouth.brightRatio >= 0.14 ? 1 : 0) +
+    (mouthContrast >= 24 ? 1 : 0) +
+    (cheeks.mean >= browCenter.mean + 6 ? 1 : 0);
+
+  // Angry: dark furrowed brow crease compared to forehead + high brow contrast + tense mouth
+  const browDrop = forehead.mean - browCenter.mean;
+  const angryScore =
+    (browDrop >= 18 ? 1 : 0) +
+    (browCenter.darkRatio >= 0.16 ? 1 : 0) +
+    (mouth.brightRatio < 0.09 && browCenter.std >= 22 ? 1 : 0);
+
+  if (angryScore >= 3 && smileScore < 2) {
+    return 'angry';
+  }
+  if (smileScore >= 3) {
+    return 'happy';
+  }
+  return 'neutral';
+}
+
 export function buildSceneSummary(params: {
   lighting: LightingLevel;
   warmth: SceneWarmth;
@@ -114,50 +232,45 @@ export function buildSceneSummary(params: {
   faceZone: FaceZone;
   isCloseUp: boolean;
   motionScore: number;
+  expression?: FacialExpression;
 }): string {
-  const { lighting, warmth, faceDetected, faceZone, isCloseUp, motionScore } = params;
+  const { lighting, faceDetected, faceZone, isCloseUp, motionScore, expression } = params;
 
   if (lighting === 'dark') {
-    return 'Dark room / lens covered';
+    return 'Dark room';
   }
   if (lighting === 'bright' && !faceDetected) {
     return 'Very bright light';
   }
   if (isCloseUp) {
-    return 'You leaned in super close';
+    return 'Super close!';
   }
   if (motionScore >= 0.68) {
-    return 'Fast movement right in front';
+    return 'Fast movement!';
   }
   if (faceDetected) {
+    if (expression === 'happy') return 'Happy smile!';
+    if (expression === 'angry') return 'Angry face!';
     const pos =
       faceZone === 'left'
-        ? 'on the left'
+        ? 'left'
         : faceZone === 'right'
-          ? 'on the right'
-          : 'centered';
-    const lightTag =
-      lighting === 'dim'
-        ? 'Dim light'
-        : warmth === 'warm'
-          ? 'Warm light'
-          : warmth === 'cool'
-            ? 'Cool light'
-            : 'Clear view';
-    return `Seeing you ${pos} · ${lightTag}`;
+          ? 'right'
+          : 'center';
+    return `Seeing you (${pos})`;
   }
   if (motionScore >= 0.18) {
-    return 'Spotting movement nearby';
+    return 'Motion nearby';
   }
   if (lighting === 'dim') {
-    return 'Quiet dim room · Watching';
+    return 'Dim room';
   }
-  return 'Scanning room · Waiting for you';
+  return 'Watching room';
 }
 
 /**
  * Pure pixel analyzer operating on a small RGBA frame (e.g. 64x48) plus optional previous grayscale frame.
- * Computes face centroid, closeness, zone motion, room brightness, warmth, and scene summary.
+ * Computes face centroid, face bounding box, expression, closeness, zone motion, brightness, and summary.
  */
 export function analyzeVisionFrame(
   rgba: Uint8ClampedArray,
@@ -171,6 +284,10 @@ export function analyzeVisionFrame(
   let skinCount = 0;
   let skinSumX = 0;
   let skinSumY = 0;
+  let skinMinX = width;
+  let skinMaxX = 0;
+  let skinMinY = height;
+  let skinMaxY = 0;
 
   let motionCount = 0;
   let motionSumX = 0;
@@ -202,6 +319,10 @@ export function analyzeVisionFrame(
         skinCount++;
         skinSumX += x;
         skinSumY += y;
+        if (x < skinMinX) skinMinX = x;
+        if (x > skinMaxX) skinMaxX = x;
+        if (y < skinMinY) skinMinY = y;
+        if (y > skinMaxY) skinMaxY = y;
       }
 
       if (prevLuma && prevLuma.length === pixelCount) {
@@ -251,12 +372,36 @@ export function analyzeVisionFrame(
         ? 'right'
         : 'center';
 
+  const faceBox: FaceBox | null =
+    faceDetected && skinMaxX > skinMinX && skinMaxY > skinMinY
+      ? {
+          x: skinMinX,
+          y: skinMinY,
+          w: skinMaxX - skinMinX + 1,
+          h: skinMaxY - skinMinY + 1,
+        }
+      : null;
+
+  const expression: FacialExpression = faceDetected
+    ? estimateFacialExpression(luma, width, height, faceBox)
+    : 'neutral';
+
   const motionScore = pixelCount > 0 ? Math.min(1, motionCount / (pixelCount * 0.2)) : 0;
   const leftZoneMotion = pixelCount > 0 ? Math.min(1, leftMotion / (pixelCount * 0.1)) : 0;
   const rightZoneMotion = pixelCount > 0 ? Math.min(1, rightMotion / (pixelCount * 0.1)) : 0;
   const rawMotionX = motionCount > 0 ? motionSumX / motionCount / width : 0.5;
   const motionCentroidX = motionCount > 0 ? Number(((0.5 - rawMotionX) * 2).toFixed(3)) : 0;
   const isCloseUp = faceDetected && faceCoverage >= 0.3;
+
+  // Determine which side the hand wave/gesture occurred on (mirrored for selfie camera)
+  const waveSide: WaveSide =
+    leftZoneMotion >= 0.22 && rightZoneMotion >= 0.22
+      ? 'both'
+      : motionCentroidX < -0.14
+        ? 'left'
+        : motionCentroidX > 0.14
+          ? 'right'
+          : 'none';
 
   const sceneSummary = buildSceneSummary({
     lighting,
@@ -265,6 +410,7 @@ export function analyzeVisionFrame(
     faceZone,
     isCloseUp,
     motionScore,
+    expression,
   });
 
   return {
@@ -275,6 +421,9 @@ export function analyzeVisionFrame(
       faceY: clampedFaceY,
       faceCoverage: Number(faceCoverage.toFixed(4)),
       faceZone,
+      faceBox,
+      expression,
+      waveSide,
       isCloseUp,
       motionScore: Number(motionScore.toFixed(3)),
       leftZoneMotion: Number(leftZoneMotion.toFixed(3)),
@@ -290,16 +439,9 @@ export function analyzeVisionFrame(
 
 /**
  * Evaluates frame analysis against temporal tracker state to emit rich, varied camera reactions:
- * - bright_flash (sudden light / flash -> dazzled)
- * - dark_room (lights off / lens covered -> cozy)
- * - wave_detected (alternating hand wave -> waving)
- * - sudden_motion (quick startle burst -> surprised)
- * - big_movement (sustained lively two-sided dancing/gesturing -> dancing)
- * - face_appeared (peek-a-boo return -> happy)
- * - face_left (user walked away -> searching)
- * - close_up (leaned very close -> affectionate)
- * - staring_contest (steady eye contact -> shy wink)
- * - side_peek (peeking from far left/right edge -> curious mirror tilt)
+ * - bright_flash, dark_room, wave_detected (with left/right/both mirror side),
+ * - sudden_motion, big_movement, happy_face, angry_face, general_face,
+ * - face_appeared, face_left, close_up, staring_contest, side_peek
  */
 export function evaluateVisionInteraction(
   tracker: WaveTrackerState,
@@ -308,6 +450,8 @@ export function evaluateVisionInteraction(
 ): VisionEventOutput {
   const next: WaveTrackerState = { ...tracker };
   let event: VisionEventKind = 'none';
+  const expression: FacialExpression = analysis.expression ?? 'neutral';
+  const waveSide: WaveSide = analysis.waveSide ?? 'right';
 
   const lumaDelta =
     tracker.prevAvgLuma !== null ? analysis.avgLuma - tracker.prevAvgLuma : 0;
@@ -333,7 +477,7 @@ export function evaluateVisionInteraction(
   }
   next.wasDark = isDarkNow;
 
-  // 3. Hand-wave oscillation detection (alternating horizontal motion)
+  // 3. Hand-wave oscillation detection (alternating horizontal motion + side mirroring)
   if (event === 'none' && analysis.motionScore >= 0.14 && analysis.motionScore <= 0.88) {
     const side: -1 | 0 | 1 =
       analysis.motionCentroidX < -0.1
@@ -353,7 +497,7 @@ export function evaluateVisionInteraction(
       next.lastMotionSide = side;
     }
 
-    if (next.directionFlips >= 2 && now - next.lastWaveTriggeredAt >= 3800) {
+    if (next.directionFlips >= 2 && now - next.lastWaveTriggeredAt >= 3200) {
       event = 'wave_detected';
       next.lastWaveTriggeredAt = now;
       next.directionFlips = 0;
@@ -391,7 +535,7 @@ export function evaluateVisionInteraction(
     next.bigMotionFrames = Math.max(0, tracker.bigMotionFrames - 1);
   }
 
-  // 6. Face presence lifecycle (appeared, left, close-up, staring contest, side peek)
+  // 6. Face presence & expression lifecycle
   if (analysis.faceDetected) {
     if (!tracker.faceWasPresent) {
       next.facePresentSince = now;
@@ -400,6 +544,31 @@ export function evaluateVisionInteraction(
         event = 'face_appeared';
         next.lastGreetingAt = now;
       }
+    }
+
+    // Track sustained facial expressions (happy, angry, general/neutral)
+    if (expression === 'happy') {
+      next.happyFrames = Math.min(12, tracker.happyFrames + 1);
+      next.angryFrames = 0;
+      next.neutralFrames = 0;
+      if (event === 'none' && next.happyFrames >= 4 && now - tracker.lastHappyFaceAt >= 4800) {
+        event = 'happy_face';
+        next.lastHappyFaceAt = now;
+        next.happyFrames = 0;
+      }
+    } else if (expression === 'angry') {
+      next.angryFrames = Math.min(12, tracker.angryFrames + 1);
+      next.happyFrames = 0;
+      next.neutralFrames = 0;
+      if (event === 'none' && next.angryFrames >= 4 && now - tracker.lastAngryFaceAt >= 5200) {
+        event = 'angry_face';
+        next.lastAngryFaceAt = now;
+        next.angryFrames = 0;
+      }
+    } else {
+      next.happyFrames = Math.max(0, tracker.happyFrames - 1);
+      next.angryFrames = Math.max(0, tracker.angryFrames - 1);
+      next.neutralFrames = Math.min(20, tracker.neutralFrames + 1);
     }
 
     // Close-up lean in
@@ -436,6 +605,9 @@ export function evaluateVisionInteraction(
     }
   } else {
     next.steadyCenterSince = 0;
+    next.happyFrames = 0;
+    next.angryFrames = 0;
+    next.neutralFrames = 0;
     if (tracker.faceWasPresent) {
       next.faceAbsentSince = now;
     }
@@ -459,18 +631,21 @@ export function evaluateVisionInteraction(
   next.prevAvgLuma = analysis.avgLuma;
   next.prevMotionScore = analysis.motionScore;
 
+  // Responsive, wide-range gaze & head tracking
   const gaze: GazeVector | null = analysis.faceDetected
     ? {
-        x: Math.max(-0.85, Math.min(0.85, analysis.faceX * 0.9)),
-        y: Math.max(-0.65, Math.min(0.65, analysis.faceY * 0.75)),
+        x: Math.max(-0.95, Math.min(0.95, analysis.faceX * 1.05)),
+        y: Math.max(-0.75, Math.min(0.75, analysis.faceY * 0.9)),
       }
     : analysis.motionScore >= 0.14
-      ? { x: analysis.motionCentroidX * 0.65, y: 0 }
+      ? { x: analysis.motionCentroidX * 0.75, y: 0 }
       : null;
 
   return {
     gaze,
     event,
+    waveSide,
+    expression,
     sceneSummary: analysis.sceneSummary,
     nextTracker: next,
   };

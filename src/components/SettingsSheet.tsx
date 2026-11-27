@@ -1,20 +1,24 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Clock,
   Download,
+  Flame,
   Mic,
   Moon,
   Music,
   RotateCcw,
   Search,
   Smartphone,
+  Smile,
   Sparkles,
   Star,
   Sun,
+  UserPlus,
   Waves,
   X,
 } from 'lucide-react';
+import type { FaceProfile } from '../core/faceProfiles';
 import {
   ACCENT_PALETTES,
   getBondLevelLabel,
@@ -42,6 +46,8 @@ interface SettingsSheetProps {
   cameraStatus: CameraStatus;
   faceVisible: boolean;
   cameraSceneSummary: string | null;
+  faceProfiles: FaceProfile[];
+  recognizedName: string | null;
   micSupported: boolean;
   speechSupported: boolean;
   micStatus: MicStatus;
@@ -61,6 +67,8 @@ interface SettingsSheetProps {
   onToggleCamera: () => void;
   onToggleMic: () => void;
   onToggleClockMode: () => void;
+  onSaveFaceProfile: (name: string) => void;
+  onRemoveFaceProfile: (id: string) => void;
   onPreviewVisionEvent: (event: Exclude<VisionEventKind, 'none'>) => void;
   onTestShake: () => void;
   onCallGaliboo: () => void;
@@ -141,6 +149,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   cameraStatus,
   faceVisible,
   cameraSceneSummary,
+  faceProfiles,
+  recognizedName,
   micSupported,
   speechSupported,
   micStatus,
@@ -160,6 +170,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onToggleCamera,
   onToggleMic,
   onToggleClockMode,
+  onSaveFaceProfile,
+  onRemoveFaceProfile,
   onPreviewVisionEvent,
   onTestShake,
   onCallGaliboo,
@@ -169,6 +181,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onInstallPWA,
 }) => {
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [faceNameInput, setFaceNameInput] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -515,10 +528,94 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </button>
             </div>
 
+            {/* On-Device Face Recognition & Spoken Name Greeting */}
+            <div className="space-y-2.5 rounded-2xl border border-white/10 bg-black/50 p-3.5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-slate-200">Remembered Faces (Voice Greeting)</p>
+                {recognizedName && (
+                  <span className="text-[11px] font-medium text-emerald-300">
+                    Seeing {recognizedName}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-400">
+                Look at the camera, type a name (like Galib or a friend), and save. Robo will greet them aloud: &ldquo;Hi Name! How are you?&rdquo;
+              </p>
+              <form
+                className="flex items-center gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const trimmed = faceNameInput.trim();
+                  if (!trimmed) return;
+                  onSaveFaceProfile(trimmed);
+                  setFaceNameInput('');
+                }}
+              >
+                <input
+                  type="text"
+                  value={faceNameInput}
+                  onChange={(e) => setFaceNameInput(e.target.value)}
+                  placeholder="Name (e.g. Galib)"
+                  maxLength={28}
+                  className="min-w-0 flex-1 rounded-xl border border-white/15 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-400/60 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!faceNameInput.trim() || cameraStatus !== 'active'}
+                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-200 transition-colors hover:bg-sky-500/30 disabled:opacity-40"
+                >
+                  <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Save Face</span>
+                </button>
+              </form>
+              {faceProfiles.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {faceProfiles.map((profile) => (
+                    <span
+                      key={profile.id}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] text-slate-200"
+                    >
+                      <span>{profile.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveFaceProfile(profile.id)}
+                        aria-label={`Remove ${profile.name}`}
+                        className="text-slate-400 hover:text-rose-300"
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Preview varied Camera Vision reactions anytime */}
             <div className="space-y-2 pt-1">
               <p className="text-xs font-medium text-slate-400">Preview Camera Reactions</p>
               <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onPreviewVisionEvent('happy_face');
+                  }}
+                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-400/35 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                >
+                  <Smile className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+                  <span>Happy Smile</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onPreviewVisionEvent('angry_face');
+                  }}
+                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-rose-400/35 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                >
+                  <Flame className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+                  <span>Angry Face</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {

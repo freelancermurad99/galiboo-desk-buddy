@@ -2,6 +2,7 @@ import React from 'react';
 import type { PhysicsPose } from '../core/physics';
 import { ACCENT_PALETTES, type AccentTheme, type DisplayMode } from '../core/settings';
 import type { GazeVector, RoboState } from '../core/stateMachine';
+import type { WaveSide } from '../core/visionEngine';
 
 export type RoboTouchZone = 'head' | 'eyes' | 'body' | 'antenna';
 
@@ -19,6 +20,7 @@ interface RoboCharacterProps {
   accentTheme: AccentTheme;
   scale: number;
   gaze: GazeVector;
+  waveSide?: WaveSide;
   antennaTwitch: boolean;
   physicsPose: PhysicsPose;
   pixelDrift: { x: number; y: number };
@@ -57,6 +59,8 @@ function getMouthPath(state: RoboState, subPhase: PhysicsPose['subPhase']): stri
       return 'M 131 158 Q 141 154 150 159';
     case 'surprised':
       return 'M 134 157 A 6 7 0 1 0 146 157 A 6 7 0 1 0 134 157';
+    case 'angry':
+      return 'M 124 162 Q 140 151 156 162';
     case 'dazzled':
     case 'startled':
     case 'falling':
@@ -80,6 +84,7 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
   accentTheme,
   scale,
   gaze,
+  waveSide = 'right',
   antennaTwitch,
   physicsPose,
   pixelDrift,
@@ -100,21 +105,24 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
   const isSpecial = state === 'galiboo_special';
   const isClock = state === 'clock';
 
-  // Eye gaze offsets kept smooth & expressive (locked centered in Visor Clock mode)
-  const eyeOffsetX = isClock ? 0 : gaze.x * (reducedMotion ? 4 : 9);
-  const eyeOffsetY = isClock ? 0 : gaze.y * (reducedMotion ? 3 : 6);
+  // Instant, expressive eye & head tracking (locked centered in Visor Clock mode)
+  const eyeOffsetX = isClock ? 0 : gaze.x * (reducedMotion ? 5 : 13);
+  const eyeOffsetY = isClock ? 0 : gaze.y * (reducedMotion ? 3 : 8);
+  const headShiftX = isClock || reducedMotion || isPhysicsActive ? 0 : gaze.x * 6;
+  const headShiftY = isClock || reducedMotion || isPhysicsActive ? 0 : gaze.y * 3.5;
 
-  // Head tilt: combines emotional expression with secondary physics inertia (headLag)
+  // Head tilt mirrors the user's head turn & tilt immediately
   let headTilt = 0;
   if (isPhysicsActive) {
     headTilt = physicsPose.headLag;
   } else if (!reducedMotion && !isClock) {
-    if (state === 'curious' || state === 'listening') headTilt = gaze.x >= 0 ? 7.5 : -7.5;
+    if (state === 'curious' || state === 'listening') headTilt = gaze.x * 12 || (gaze.x >= 0 ? 8 : -8);
     else if (state === 'sleepy' || state === 'cozy') headTilt = -4;
-    else if (state === 'affectionate' || state === 'shy') headTilt = 4.5;
-    else if (state === 'waving') headTilt = -5;
+    else if (state === 'affectionate' || state === 'shy') headTilt = 5 + gaze.x * 5;
+    else if (state === 'waving') headTilt = waveSide === 'left' ? 6 : -6;
     else if (state === 'dazzled') headTilt = -7;
-    else headTilt = gaze.x * 3.2;
+    else if (state === 'angry') headTilt = gaze.x * 6;
+    else headTilt = gaze.x * 11;
   }
 
   // Container animation class (paused while physics loop drives exact coordinates)
@@ -405,6 +413,31 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
       );
     }
 
+    if (state === 'angry') {
+      return (
+        <>
+          <path
+            d="M 86 112 L 118 122"
+            fill="none"
+            stroke="#FB7185"
+            strokeWidth="6"
+            strokeLinecap="round"
+          />
+          <rect x="91" y="122" width="24" height="18" rx="9" fill="#FBBF24" />
+          <circle cx="103" cy="129" r="3.5" fill="#FFFFFF" />
+          <path
+            d="M 194 112 L 162 122"
+            fill="none"
+            stroke="#FB7185"
+            strokeWidth="6"
+            strokeLinecap="round"
+          />
+          <rect x="165" y="122" width="24" height="18" rx="9" fill="#FBBF24" />
+          <circle cx="177" cy="129" r="3.5" fill="#FFFFFF" />
+        </>
+      );
+    }
+
     if (state === 'dazzled') {
       return (
         <>
@@ -653,20 +686,26 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
                 </g>
               </g>
 
-              {/* Left Arm */}
+              {/* Left Arm (mirrors left-hand or two-hand gestures!) */}
               <g
                 data-part="arm-left"
                 className={
-                  !isPhysicsActive && (state === 'playful' || state === 'dancing')
+                  !isPhysicsActive &&
+                  (state === 'playful' ||
+                    state === 'dancing' ||
+                    (state === 'waving' && (waveSide === 'left' || waveSide === 'both')))
                     ? 'robo-arm-left-wave'
                     : ''
                 }
                 style={{
                   transformOrigin: '80px 218px',
-                  transform: leftArmTransform,
+                  transform:
+                    state === 'waving' && (waveSide === 'left' || waveSide === 'both')
+                      ? 'rotate(128deg) translateY(-10px)'
+                      : leftArmTransform,
                   transition: isPhysicsActive
                     ? 'none'
-                    : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
                 }}
               >
                 <rect
@@ -682,12 +721,12 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
                 <circle cx="67" cy="242" r="3" fill={palette.primary} opacity="0.6" />
               </g>
 
-              {/* Right Arm (waves enthusiastically in 'waving' state) */}
+              {/* Right Arm (mirrors right-hand or two-hand gestures!) */}
               <g
                 data-part="arm-right"
                 className={
                   !isPhysicsActive
-                    ? state === 'waving'
+                    ? state === 'waving' && waveSide !== 'left'
                       ? 'robo-arm-greet'
                       : state === 'playful' || state === 'dancing'
                         ? 'robo-arm-right-wave'
@@ -763,11 +802,11 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
               style={{
                 transformOrigin: '140px 132px',
                 transform: isMinimal
-                  ? `translateY(38px) scale(1.26) rotate(${headTilt.toFixed(1)}deg)`
-                  : `rotate(${headTilt.toFixed(1)}deg)`,
+                  ? `translate3d(${headShiftX.toFixed(1)}px, ${(38 + headShiftY).toFixed(1)}px, 0) scale(1.26) rotate(${headTilt.toFixed(1)}deg)`
+                  : `translate3d(${headShiftX.toFixed(1)}px, ${headShiftY.toFixed(1)}px, 0) rotate(${headTilt.toFixed(1)}deg)`,
                 transition: isPhysicsActive
                   ? 'none'
-                  : 'transform 340ms cubic-bezier(0.16, 1, 0.3, 1)',
+                  : 'transform 140ms cubic-bezier(0.16, 1, 0.3, 1)',
               }}
             >
               {/* Expanding OLED Beacon Signal Rings (Galiboo Wake-Word Celebration or Mic Listening) */}
@@ -935,7 +974,7 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
                 data-part="face"
                 style={{
                   transform: `translate3d(${eyeOffsetX.toFixed(1)}px, ${eyeOffsetY.toFixed(1)}px, 0)`,
-                  transition: 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
+                  transition: 'transform 110ms cubic-bezier(0.16, 1, 0.3, 1)',
                 }}
               >
                 {isMinimal && (

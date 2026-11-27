@@ -18,6 +18,8 @@ export interface CompanionMindInput {
   micActive: boolean;
   lastHeardWord: string | null;
   lastTriggerSource: string | null;
+  recognizedPerson?: string | null;
+  greetingBanner?: string | null;
   sequenceId: number;
 }
 
@@ -28,7 +30,7 @@ function pickThought(options: string[], seed: number): string {
 
 /**
  * Pure deterministic evaluator that maps Galiboo's active state + live camera/mic perceptions
- * into a concise Mood, Seeing observation, and inner Thought line for the OLED status strip.
+ * into short, scannable Mood, Seeing, and Thought lines for the OLED status strip.
  */
 export function computeCompanionMind(input: CompanionMindInput): CompanionMindSnapshot {
   const {
@@ -39,43 +41,57 @@ export function computeCompanionMind(input: CompanionMindInput): CompanionMindSn
     micActive,
     lastHeardWord,
     lastTriggerSource,
+    recognizedPerson,
+    greetingBanner,
     sequenceId,
   } = input;
 
-  // Determine the clearest live "Seeing / Sensing" line
+  // Short, crisp "Seeing" label
   let seeing: string;
   if (state === 'clock') {
-    seeing = cameraActive
-      ? 'Desk standby · Wave or tap to wake'
-      : 'Quiet screen · Visor clock active';
+    seeing = 'Visor clock';
   } else if (state === 'startled' || state === 'falling' || state === 'recovering') {
-    seeing = 'Shake & gravity shift';
+    seeing = 'Shake detected';
   } else if (state === 'galiboo_special') {
-    seeing = lastHeardWord ? `Heard "${lastHeardWord}"` : 'Called by name: Galiboo!';
+    seeing = lastHeardWord ? `Heard "${lastHeardWord}"` : 'Called Galiboo!';
   } else if (state === 'dazzled') {
     seeing = 'Sudden bright light';
   } else if (state === 'cozy') {
-    seeing = 'Dark room / lens covered';
+    seeing = 'Dark room';
+  } else if (state === 'angry') {
+    seeing = 'Angry face';
   } else if (state === 'searching') {
-    seeing = 'Empty view · Scanning left & right';
+    seeing = 'Scanning room';
   } else if (state === 'waving' && lastVisionEvent === 'wave_detected') {
-    seeing = 'Spotted your hand wave!';
+    seeing = 'Hand wave!';
   } else if (state === 'affectionate' && lastTriggerSource === 'pet') {
-    seeing = 'Feeling gentle head rubs';
+    seeing = 'Head rubs';
   } else if (state === 'affectionate' && lastVisionEvent === 'close_up') {
-    seeing = 'You leaned in super close';
+    seeing = 'Super close';
   } else if (state === 'shy' && lastVisionEvent === 'staring_contest') {
-    seeing = 'Steady eye contact';
+    seeing = 'Eye contact';
+  } else if (recognizedPerson && cameraActive) {
+    seeing = `Seeing ${recognizedPerson}`;
   } else if (cameraActive && cameraSceneSummary) {
     seeing = cameraSceneSummary;
   } else if (micActive && lastHeardWord) {
     seeing = `Heard "${lastHeardWord}"`;
   } else if (micActive) {
-    seeing = 'Listening for "Galiboo" & beats';
+    seeing = 'Listening...';
   } else if (lastTriggerSource) {
     seeing = lastTriggerSource;
   } else {
-    seeing = 'Chilling on OLED black';
+    seeing = 'OLED standby';
+  }
+
+  // If a personal greeting banner is active (e.g. "Hi Galib! How are you?"), surface it immediately
+  if (greetingBanner && state !== 'clock' && state !== 'falling' && state !== 'recovering') {
+    return {
+      moodLabel: recognizedPerson ? `Hi ${recognizedPerson}!` : 'Hello!',
+      moodTone: 'joy',
+      seeing,
+      thinking: greetingBanner,
+    };
   }
 
   switch (state) {
@@ -84,14 +100,7 @@ export function computeCompanionMind(input: CompanionMindInput): CompanionMindSn
         moodLabel: 'Desk Clock',
         moodTone: 'clock',
         seeing,
-        thinking: pickThought(
-          [
-            'Keeping time on my visor. Tap or wave anytime!',
-            'Tick-tock... guarding your desk quietly.',
-            'Resting in clock mode until you say hi.',
-          ],
-          sequenceId
-        ),
+        thinking: 'Tap or wave to wake.',
       };
     case 'galiboo_special':
       return {
@@ -99,11 +108,17 @@ export function computeCompanionMind(input: CompanionMindInput): CompanionMindSn
         moodTone: 'star',
         seeing,
         thinking: pickThought(
-          [
-            'You called my name!! Best moment ever!',
-            'Galiboo reporting for duty! Ready to play!',
-            'Ooh, that’s me! My antenna is glowing!',
-          ],
+          ['You called me!', 'Galiboo ready!', 'Best moment!'],
+          sequenceId
+        ),
+      };
+    case 'angry':
+      return {
+        moodLabel: 'Whoa, Angry!',
+        moodTone: 'alert',
+        seeing,
+        thinking: pickThought(
+          ['Whoa, chill out!', 'Why so angry?', 'Deep breath!'],
           sequenceId
         ),
       };
@@ -112,228 +127,128 @@ export function computeCompanionMind(input: CompanionMindInput): CompanionMindSn
         moodLabel: 'Dazzled',
         moodTone: 'alert',
         seeing,
-        thinking: pickThought(
-          [
-            'Whoa, so bright! Shielding my OLED eyes!',
-            'Flashbang!! Give my sensors a second!',
-            'Ooh shiny light — a little too bright!',
-          ],
-          sequenceId
-        ),
+        thinking: 'Too bright!',
       };
     case 'cozy':
       return {
         moodLabel: 'Cozy Night',
         moodTone: 'cozy',
         seeing,
-        thinking: pickThought(
-          [
-            'Lights out... super cozy night-owl vibes.',
-            'Ooh, dark & peaceful. Ready to nap?',
-            'Peek-a-boo in the dark? Feels comfy!',
-          ],
-          sequenceId
-        ),
+        thinking: 'Dark & cozy!',
       };
     case 'searching':
       return {
-        moodLabel: 'Looking for You',
+        moodLabel: 'Searching',
         moodTone: 'curious',
         seeing,
-        thinking: pickThought(
-          [
-            'Hey... where did you go? Come back!',
-            'Scanning left, scanning right... anybody home?',
-            'Wait, did you sneak away?',
-          ],
-          sequenceId
-        ),
+        thinking: 'Where did you go?',
       };
     case 'shy':
       return {
-        moodLabel: 'Shy & Playful',
+        moodLabel: 'Shy',
         moodTone: 'love',
         seeing,
-        thinking: pickThought(
-          [
-            'Hehe, are we having a staring contest? 😉',
-            'You keep looking at me... making me blush!',
-            'Blinking first? Nope, just a playful wink!',
-          ],
-          sequenceId
-        ),
+        thinking: 'Hehe, blushing!',
       };
     case 'waving':
       return {
-        moodLabel: 'Friendly',
+        moodLabel: 'Waving',
         moodTone: 'joy',
         seeing,
-        thinking: pickThought(
-          [
-            'Hi hi!! Waving right back at you!',
-            'Yay! Good to see you waving!',
-            'Hello friend! Ready to hang out?',
-          ],
-          sequenceId
-        ),
+        thinking: 'Hi! Waving back!',
       };
     case 'dancing':
       return {
         moodLabel: 'Grooving',
         moodTone: 'joy',
         seeing,
-        thinking: pickThought(
-          [
-            'Ooh, I feel the rhythm! Let’s dance!',
-            'Party mode activated! Busting OLED moves!',
-            'Vibing to the beat — join me!',
-          ],
-          sequenceId
-        ),
+        thinking: 'Dance time!',
       };
     case 'affectionate':
       return {
         moodLabel: 'Adoring',
         moodTone: 'love',
         seeing,
-        thinking: pickThought(
-          [
-            'Aww, that feels so nice! Best buddy ever.',
-            'Heart visor at 100% — love hanging with you!',
-            'Hehe, keep the head rubs coming!',
-          ],
-          sequenceId
-        ),
+        thinking: 'Love this!',
       };
     case 'happy':
       return {
-        moodLabel: 'Cheerful',
+        moodLabel: 'Happy',
         moodTone: 'joy',
         seeing,
-        thinking: pickThought(
-          [
-            'Yay, you’re here! Feeling super bright!',
-            'Hehe, that made my circuits happy!',
-            'All smiles on OLED black today!',
-          ],
-          sequenceId
-        ),
+        thinking:
+          lastVisionEvent === 'happy_face'
+            ? 'Love that smile!'
+            : pickThought(['Feeling bright!', 'So happy!', 'All smiles!'], sequenceId),
       };
     case 'playful':
       return {
         moodLabel: 'Giggling',
         moodTone: 'joy',
         seeing,
-        thinking: pickThought(
-          [
-            'Hehe, that tickles! Do it again!',
-            'Boing boing! Feeling extra silly!',
-            'Careful, I’m ticklish there!',
-          ],
-          sequenceId
-        ),
+        thinking: 'Hehe, tickles!',
       };
     case 'surprised':
       return {
         moodLabel: 'Surprised',
         moodTone: 'alert',
         seeing,
-        thinking: pickThought(
-          [
-            'Whoa!! You totally caught me off guard!',
-            'Eep! That was fast!',
-            'My antenna jumped! What was that?',
-          ],
-          sequenceId
-        ),
+        thinking: 'Whoa! Fast!',
       };
     case 'startled':
       return {
         moodLabel: 'Whoa!',
         moodTone: 'alert',
         seeing,
-        thinking: 'W-wait! Losing my balance!',
+        thinking: 'Losing balance!',
       };
     case 'falling':
       return {
         moodLabel: 'Tumbling!',
         moodTone: 'alert',
         seeing,
-        thinking: 'Whoa-oa-oa!! Watch the antenna!!',
+        thinking: 'Watch out!',
       };
     case 'recovering':
       return {
         moodLabel: 'Getting Up',
         moodTone: 'curious',
         seeing,
-        thinking: 'Oof... pushing back up. Shake it off, I’m okay!',
+        thinking: 'Pushing back up...',
       };
     case 'listening':
       return {
         moodLabel: 'Listening',
         moodTone: 'curious',
         seeing,
-        thinking: pickThought(
-          [
-            'Ooh, I hear something! Say "Galiboo"!',
-            'Antenna tuned in... tell me more!',
-            'Picking up sound waves loud and clear!',
-          ],
-          sequenceId
-        ),
+        thinking: 'Say "Galiboo"!',
       };
     case 'curious':
       return {
         moodLabel: 'Curious',
         moodTone: 'curious',
         seeing,
-        thinking: pickThought(
-          [
-            'Ooh, what’s over there?',
-            'Peeking from the side, huh? I see you!',
-            'Hmm... checking things out!',
-          ],
-          sequenceId
-        ),
+        thinking: 'Ooh, looking!',
       };
     case 'sleepy':
       return {
         moodLabel: 'Sleepy',
         moodTone: 'cozy',
         seeing,
-        thinking: pickThought(
-          [
-            'Zzz... dreaming of glowing pixels...',
-            'So quiet... eyelids getting heavy...',
-            'Power-saving nap mode... tap to wake me.',
-          ],
-          sequenceId
-        ),
+        thinking: 'Zzz... sleepy.',
       };
     case 'blink':
     case 'idle':
     default:
       return {
-        moodLabel: cameraActive ? 'Attentive' : 'Relaxed',
+        moodLabel: cameraActive ? 'Watching' : 'Relaxed',
         moodTone: 'calm',
         seeing,
         thinking: cameraActive
-          ? pickThought(
-              [
-                'Watching you! Try waving, leaning close, or covering the lens.',
-                'Keeping eye contact... what should we do next?',
-                'I can see the room! Move around and I’ll follow you.',
-              ],
-              sequenceId
-            )
-          : pickThought(
-              [
-                'Floating happily. Rub my head or call "Galiboo"!',
-                'Ready to play — turn on camera or mic for more fun.',
-                'Enjoying the pure OLED black vibe.',
-              ],
-              sequenceId
-            ),
+          ? recognizedPerson
+            ? `Hanging with ${recognizedPerson}`
+            : 'Following your eyes'
+          : 'Ready to play!',
       };
   }
 }
