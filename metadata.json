@@ -1,0 +1,6 @@
+{
+  "name": "Galiboo",
+  "description": "An immersive pure-black OLED interactive digital companion PWA featuring Robo, an expressive animated SVG robot that reacts to touch, motion, camera vision, and voice.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

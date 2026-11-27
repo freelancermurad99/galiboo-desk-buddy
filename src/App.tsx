@@ -1,0 +1,1190 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CompanionStatus } from './components/CompanionStatus';
+import {
+  RoboCharacter,
+  type ClockDisplayData,
+  type RoboTouchZone,
+} from './components/RoboCharacter';
+import { SettingsSheet } from './components/SettingsSheet';
+import { StageControls } from './components/StageControls';
+import { computeCompanionMind } from './core/companionMind';
+import {
+  computeSafeBounds,
+  evaluateShakePhysics,
+  NEUTRAL_POSE,
+  SHAKE_TIMING,
+  type PhysicsPose,
+} from './core/physics';
+import {
+  loadSettings,
+  resetSettings,
+  saveSettings,
+  type GalibooSettings,
+} from './core/settings';
+import { playRoboSound } from './core/sound';
+import {
+  advanceState,
+  createInitialMachine,
+  pickNextIdleBehavior,
+  requestTransition,
+  shouldBecomeSleepy,
+  shouldEnterClockMode,
+  type GazeVector,
+  type RoboState,
+  type StateMachineSnapshot,
+} from './core/stateMachine';
+import type { VisionEventKind } from './core/visionEngine';
+import type { AudioEventResult, VoiceCommandKind } from './core/voiceCommands';
+import { useCameraVision, type VisionEventPayload } from './hooks/useCameraVision';
+import { useMotionSensors } from './hooks/useMotionSensors';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import { useVoiceAndAudio } from './hooks/useVoiceAndAudio';
+import { useWakeLock } from './hooks/useWakeLock';
+
+const LONG_PRESS_MS = 520;
+const RAPID_TAP_WINDOW_MS = 1400;
+
+function formatClockDisplay(date: Date, use24Hour: boolean): ClockDisplayData {
+  const rawH = date.getHours();
+  const m = date.getMinutes();
+  const s = date.getSeconds();
+  const displayH = use24Hour ? rawH : rawH % 12 || 12;
+  const period = use24Hour ? '' : rawH >= 12 ? 'PM' : 'AM';
+  const days = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+  const dateLabel = `${days[date.getDay()]} ${date.getDate()}`;
+
+  return {
+    hours: String(displayH).padStart(2, '0'),
+    minutes: String(m).padStart(2, '0'),
+    seconds: s,
+    period,
+    dateLabel,
+  };
+}
+
+export function App() {
+  const [settings, setSettings] = useState<GalibooSettings>(() =>
+    loadSettings(typeof window !== 'undefined' ? window.localStorage : null)
+  );
+  const [machine, setMachine] = useState<StateMachineSnapshot>(() =>
+    createInitialMachine(Date.now())
+  );
+  const [physicsPose, setPhysicsPose] = useState<PhysicsPose>(NEUTRAL_POSE);
+  const [pixelDrift, setPixelDrift] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [clockTime, setClockTime] = useState<ClockDisplayData>(() =>
+    formatClockDisplay(new Date(), loadSettings(typeof window !== 'undefined' ? window.localStorage : null).clock24Hour)
+  );
+  const [lastVisionEvent, setLastVisionEvent] = useState<VisionEventKind>('none');
+  const [lastTriggerSource, setLastTriggerSource] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [immersiveMode, setImmersiveMode] = useState(false);
+  const [immersiveRevealVisible, setImmersiveRevealVisible] = useState(false);
+  const [controlsDimmed, setControlsDimmed] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [pageHidden, setPageHidden] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.hidden : false
+  );
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  );
+  const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
+
+  const stageRef = useRef<HTMLElement | null>(null);
+  const machineRef = useRef(machine);
+  const settingsRef = useRef(settings);
+  const reducedMotionRef = useRef(reducedMotion);
+  const faceVisibleRef = useRef(false);
+  const physicsRafRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressFiredRef = useRef(false);
+  const petStrokeDistanceRef = useRef(0);
+  const lastPetPosRef = useRef<{ x: number; y: number } | null>(null);
+  const tapStreakRef = useRef<number[]>([]);
+  const dimTimerRef = useRef<number | null>(null);
+  const immersiveRevealTimerRef = useRef<number | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    machineRef.current = machine;
+  }, [machine]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    reducedMotionRef.current = reducedMotion;
+  }, [reducedMotion]);
+
+  // Live 1-second clock ticker for Visor Desk Clock Mode
+  useEffect(() => {
+    if (pageHidden) return;
+    setClockTime(formatClockDisplay(new Date(), settings.clock24Hour));
+    const id = window.setInterval(() => {
+      setClockTime(formatClockDisplay(new Date(), settingsRef.current.clock24Hour));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [pageHidden, settings.clock24Hour]);
+
+  const fullscreenSupported =
+    typeof document !== 'undefined' &&
+    Boolean(document.documentElement.requestFullscreen) &&
+    document.fullscreenEnabled !== false;
+
+  const showNotice = useCallback((message: string) => {
+    setFeedbackNotice(message);
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setFeedbackNotice(null);
+      feedbackTimerRef.current = null;
+    }, 2800);
+  }, []);
+
+  const bumpControlsVisibility = useCallback(() => {
+    setControlsDimmed(false);
+    if (dimTimerRef.current !== null) {
+      window.clearTimeout(dimTimerRef.current);
+    }
+    dimTimerRef.current = window.setTimeout(() => {
+      setControlsDimmed(true);
+    }, 4500);
+  }, []);
+
+  useEffect(() => {
+    bumpControlsVisibility();
+    return () => {
+      if (dimTimerRef.current !== null) window.clearTimeout(dimTimerRef.current);
+      if (immersiveRevealTimerRef.current !== null) window.clearTimeout(immersiveRevealTimerRef.current);
+      if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+    };
+  }, [bumpControlsVisibility]);
+
+  // Gentle OLED burn-in pixel protection drift (±3px every 90s while idle/clock)
+  useEffect(() => {
+    if (pageHidden || reducedMotion) return;
+    const id = window.setInterval(() => {
+      setPixelDrift({
+        x: Math.round((Math.random() - 0.5) * 6),
+        y: Math.round((Math.random() - 0.5) * 6),
+      });
+    }, 90_000);
+    return () => window.clearInterval(id);
+  }, [pageHidden, reducedMotion]);
+
+  // Listen to prefers-reduced-motion changes
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  // Listen to visibilitychange to pause animations & sensors cleanly when backgrounded
+  useEffect(() => {
+    const onVisibility = () => {
+      const hidden = document.hidden;
+      setPageHidden(hidden);
+      if (hidden && physicsRafRef.current !== null) {
+        cancelAnimationFrame(physicsRafRef.current);
+        physicsRafRef.current = null;
+        setPhysicsPose(NEUTRAL_POSE);
+        setMachine((prev) =>
+          prev.state === 'startled' || prev.state === 'falling' || prev.state === 'recovering'
+            ? createInitialMachine(Date.now())
+            : prev
+        );
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+
+  // Listen to native fullscreen state changes
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const updateSettings = useCallback((patch: Partial<GalibooSettings>) => {
+    setSettings((prev) => saveSettings({ ...prev, ...patch }, window.localStorage));
+  }, []);
+
+  const incrementBond = useCallback((delta = 1) => {
+    setSettings((prev) =>
+      saveSettings({ ...prev, bondPoints: prev.bondPoints + delta }, window.localStorage)
+    );
+  }, []);
+
+  const handleResetSettings = useCallback(() => {
+    const defaults = resetSettings(window.localStorage);
+    setSettings(defaults);
+    showNotice('Settings reset to defaults');
+  }, [showNotice]);
+
+  const dispatchRoboState = useCallback(
+    (
+      target: RoboState,
+      options?: {
+        isUserInteraction?: boolean;
+        gaze?: GazeVector;
+        antennaTwitch?: boolean;
+        force?: boolean;
+        awardBond?: number;
+        triggerSource?: string;
+        visionEvent?: VisionEventKind;
+      }
+    ): boolean => {
+      const result = requestTransition(machineRef.current, target, Date.now(), options);
+      if (!result.accepted) {
+        return false;
+      }
+      machineRef.current = result.snapshot;
+      setMachine(result.snapshot);
+
+      if (options?.triggerSource !== undefined) {
+        setLastTriggerSource(options.triggerSource);
+      }
+      if (options?.visionEvent !== undefined) {
+        setLastVisionEvent(options.visionEvent);
+      }
+
+      if (options?.awardBond) {
+        incrementBond(options.awardBond);
+      }
+
+      const soundEnabled = settingsRef.current.soundEnabled;
+      if (
+        target === 'happy' ||
+        target === 'playful' ||
+        target === 'affectionate' ||
+        target === 'surprised' ||
+        target === 'startled' ||
+        target === 'waving' ||
+        target === 'dancing' ||
+        target === 'dazzled' ||
+        target === 'cozy' ||
+        target === 'shy' ||
+        target === 'searching' ||
+        target === 'galiboo_special'
+      ) {
+        playRoboSound(target, soundEnabled);
+      }
+      return true;
+    },
+    [incrementBond]
+  );
+
+  // Physics loop for natural fall -> bounce -> floor push-up recovery -> dust-off shake -> idle
+  const triggerShakeReaction = useCallback(
+    (directionX = 1, intensity = 0.85) => {
+      const accepted = dispatchRoboState('startled', {
+        isUserInteraction: true,
+        gaze: { x: directionX * 0.5, y: -0.35 },
+        triggerSource: 'Shake & gravity shift',
+        visionEvent: 'none',
+      });
+      if (!accepted) {
+        return;
+      }
+
+      if (physicsRafRef.current !== null) {
+        cancelAnimationFrame(physicsRafRef.current);
+      }
+
+      const startTime = performance.now();
+      let playedBounceSound = false;
+      let playedRecoverSound = false;
+
+      const step = (now: number) => {
+        if (document.hidden) {
+          physicsRafRef.current = null;
+          setPhysicsPose(NEUTRAL_POSE);
+          return;
+        }
+
+        const elapsed = now - startTime;
+        const bounds = computeSafeBounds(
+          window.innerWidth,
+          window.innerHeight,
+          settingsRef.current.scale
+        );
+        const pose = evaluateShakePhysics(
+          elapsed,
+          directionX,
+          intensity,
+          bounds,
+          reducedMotionRef.current
+        );
+
+        setPhysicsPose(pose);
+
+        if (!playedBounceSound && elapsed >= SHAKE_TIMING.startledEndMs + 465) {
+          playedBounceSound = true;
+          playRoboSound('bounce', settingsRef.current.soundEnabled);
+        }
+        if (!playedRecoverSound && elapsed >= SHAKE_TIMING.fallingEndMs + 315) {
+          playedRecoverSound = true;
+          playRoboSound('recover', settingsRef.current.soundEnabled);
+        }
+
+        if (!pose.done) {
+          physicsRafRef.current = requestAnimationFrame(step);
+        } else {
+          physicsRafRef.current = null;
+          setPhysicsPose(NEUTRAL_POSE);
+        }
+      };
+
+      physicsRafRef.current = requestAnimationFrame(step);
+    },
+    [dispatchRoboState]
+  );
+
+  const triggerGalibooSpecial = useCallback(() => {
+    bumpControlsVisibility();
+    dispatchRoboState('galiboo_special', {
+      isUserInteraction: true,
+      gaze: { x: 0, y: -0.1 },
+      antennaTwitch: true,
+      awardBond: 2,
+      triggerSource: 'Called by name: Galiboo!',
+      visionEvent: 'none',
+    });
+  }, [bumpControlsVisibility, dispatchRoboState]);
+
+  const triggerDanceGroove = useCallback(() => {
+    bumpControlsVisibility();
+    dispatchRoboState('dancing', {
+      isUserInteraction: true,
+      gaze: { x: 0, y: 0 },
+      antennaTwitch: true,
+      awardBond: 1,
+      triggerSource: 'Music & rhythm groove',
+      visionEvent: 'none',
+    });
+  }, [bumpControlsVisibility, dispatchRoboState]);
+
+  const handleToggleClockMode = useCallback(() => {
+    bumpControlsVisibility();
+    if (machineRef.current.state === 'clock') {
+      dispatchRoboState('happy', {
+        isUserInteraction: true,
+        force: true,
+        gaze: { x: 0, y: 0 },
+        antennaTwitch: true,
+        triggerSource: 'Woke up from Visor Clock',
+        visionEvent: 'none',
+      });
+    } else {
+      dispatchRoboState('clock', {
+        force: true,
+        triggerSource: 'Visor Desk Clock active',
+        visionEvent: 'none',
+      });
+    }
+  }, [bumpControlsVisibility, dispatchRoboState]);
+
+  useEffect(() => {
+    return () => {
+      if (physicsRafRef.current !== null) {
+        cancelAnimationFrame(physicsRafRef.current);
+      }
+    };
+  }, []);
+
+  // State machine expiration timer
+  useEffect(() => {
+    if (pageHidden || machine.expiresAt === null) {
+      return;
+    }
+    const remaining = Math.max(0, machine.expiresAt - Date.now());
+    const timer = window.setTimeout(() => {
+      const advanced = advanceState(machineRef.current, Date.now());
+      if (advanced !== machineRef.current) {
+        machineRef.current = advanced;
+        setMachine(advanced);
+      }
+    }, remaining);
+
+    return () => window.clearTimeout(timer);
+  }, [machine.state, machine.expiresAt, machine.sequenceId, pageHidden]);
+
+  // Automatic Idle -> Visor Desk Clock monitor (activates cleanly when nothing happens on screen)
+  useEffect(() => {
+    if (pageHidden || settings.clockIdleSeconds === 0 || settingsOpen) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      // Do not switch into Desk Clock while the user's face is actively right in front of the camera
+      if (faceVisibleRef.current) {
+        return;
+      }
+      if (
+        shouldEnterClockMode(
+          machineRef.current,
+          Date.now(),
+          settingsRef.current.clockIdleSeconds * 1000
+        )
+      ) {
+        dispatchRoboState('clock', {
+          triggerSource: 'Quiet screen · Visor clock',
+          visionEvent: 'none',
+        });
+      }
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [pageHidden, settings.clockIdleSeconds, settingsOpen, dispatchRoboState]);
+
+  // Structured randomized idle behavior scheduler
+  useEffect(() => {
+    if (pageHidden || machine.state !== 'idle') {
+      return;
+    }
+
+    const plan = pickNextIdleBehavior();
+    const timer = window.setTimeout(() => {
+      const now = Date.now();
+      if (machineRef.current.state !== 'idle') {
+        return;
+      }
+
+      if (
+        settingsRef.current.clockIdleSeconds === 0 &&
+        shouldBecomeSleepy(machineRef.current, now)
+      ) {
+        dispatchRoboState('sleepy');
+        return;
+      }
+
+      if (plan.kind === 'blink') {
+        dispatchRoboState('blink');
+      } else if (plan.kind === 'curious') {
+        dispatchRoboState('curious', { gaze: plan.gaze });
+      } else if (plan.kind === 'glance' || plan.kind === 'center') {
+        setMachine((prev) => {
+          if (prev.state !== 'idle') return prev;
+          const next = {
+            ...prev,
+            gaze: plan.gaze ?? { x: 0, y: 0 },
+            antennaTwitch: false,
+            sequenceId: prev.sequenceId + 1,
+          };
+          machineRef.current = next;
+          return next;
+        });
+      } else if (plan.kind === 'antenna') {
+        setMachine((prev) => {
+          if (prev.state !== 'idle') return prev;
+          const next = {
+            ...prev,
+            antennaTwitch: true,
+            sequenceId: prev.sequenceId + 1,
+          };
+          machineRef.current = next;
+          return next;
+        });
+      }
+    }, plan.nextDelayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [machine.state, machine.sequenceId, pageHidden, dispatchRoboState]);
+
+  // Shared live gaze updater (used by Camera Face Tracking & subtle DeviceOrientation tilt)
+  const applyAmbientGaze = useCallback((nextGaze: GazeVector) => {
+    if (
+      (machineRef.current.state !== 'idle' && machineRef.current.state !== 'listening') ||
+      reducedMotionRef.current
+    ) {
+      return;
+    }
+    setMachine((prev) => {
+      if (prev.state !== 'idle' && prev.state !== 'listening') return prev;
+      const next = { ...prev, gaze: nextGaze };
+      machineRef.current = next;
+      return next;
+    });
+  }, []);
+
+  // 1. Motion Sensors Hook
+  const motion = useMotionSensors({
+    enabled: settings.motionEnabled,
+    sensitivity: settings.motionSensitivity,
+    paused: pageHidden || settingsOpen,
+    onShake: triggerShakeReaction,
+    onTiltGaze: applyAmbientGaze,
+  });
+
+  // 2. Camera Vision Hook (10 rich local camera reactions!)
+  const handleVisionEvent = useCallback(
+    (payload: VisionEventPayload) => {
+      const { event, faceX, sceneSummary } = payload;
+      switch (event) {
+        case 'wave_detected':
+          dispatchRoboState('waving', {
+            isUserInteraction: true,
+            gaze: { x: 0, y: -0.05 },
+            antennaTwitch: true,
+            awardBond: 2,
+            visionEvent: event,
+            triggerSource: 'Spotted your hand wave!',
+          });
+          break;
+        case 'bright_flash':
+          dispatchRoboState('dazzled', {
+            isUserInteraction: true,
+            gaze: { x: 0, y: -0.15 },
+            visionEvent: event,
+            triggerSource: 'Sudden bright light!',
+          });
+          break;
+        case 'dark_room':
+          dispatchRoboState('cozy', {
+            isUserInteraction: true,
+            gaze: { x: 0, y: 0.1 },
+            visionEvent: event,
+            triggerSource: 'Dark room / lens covered',
+          });
+          break;
+        case 'sudden_motion':
+          dispatchRoboState('surprised', {
+            isUserInteraction: true,
+            gaze: { x: faceX * 0.5, y: -0.15 },
+            antennaTwitch: true,
+            visionEvent: event,
+            triggerSource: 'Fast sudden movement!',
+          });
+          break;
+        case 'big_movement':
+          dispatchRoboState('dancing', {
+            isUserInteraction: true,
+            gaze: { x: 0, y: 0 },
+            antennaTwitch: true,
+            awardBond: 2,
+            visionEvent: event,
+            triggerSource: 'Lively movement / dancing!',
+          });
+          break;
+        case 'face_appeared':
+          dispatchRoboState('happy', {
+            isUserInteraction: true,
+            antennaTwitch: true,
+            awardBond: 1,
+            visionEvent: event,
+            triggerSource: 'Peek-a-boo! Spotted you',
+          });
+          break;
+        case 'face_left':
+          dispatchRoboState('searching', {
+            isUserInteraction: false,
+            gaze: { x: -0.65, y: 0 },
+            visionEvent: event,
+            triggerSource: 'You stepped out of view',
+          });
+          break;
+        case 'close_up':
+          dispatchRoboState('affectionate', {
+            isUserInteraction: true,
+            gaze: { x: 0, y: 0 },
+            awardBond: 1,
+            visionEvent: event,
+            triggerSource: 'You leaned in super close',
+          });
+          break;
+        case 'staring_contest':
+          dispatchRoboState('shy', {
+            isUserInteraction: true,
+            gaze: { x: 0, y: 0 },
+            awardBond: 1,
+            visionEvent: event,
+            triggerSource: 'Long eye contact',
+          });
+          break;
+        case 'side_peek':
+          dispatchRoboState('curious', {
+            isUserInteraction: true,
+            gaze: { x: faceX >= 0 ? 0.85 : -0.85, y: -0.1 },
+            antennaTwitch: true,
+            visionEvent: event,
+            triggerSource: sceneSummary,
+          });
+          break;
+      }
+    },
+    [dispatchRoboState]
+  );
+
+  const camera = useCameraVision({
+    enabled: settings.cameraEnabled,
+    paused: pageHidden,
+    onGaze: applyAmbientGaze,
+    onEvent: handleVisionEvent,
+  });
+
+  useEffect(() => {
+    faceVisibleRef.current = camera.status === 'active' && camera.faceVisible;
+  }, [camera.status, camera.faceVisible]);
+
+  // 3. Microphone & "Galiboo" Voice Command Hook
+  const handleVoiceCommand = useCallback(
+    (command: Exclude<VoiceCommandKind, 'none'>) => {
+      switch (command) {
+        case 'galiboo':
+          triggerGalibooSpecial();
+          break;
+        case 'dance':
+          triggerDanceGroove();
+          break;
+        case 'sleep':
+          dispatchRoboState('sleepy', {
+            force: true,
+            triggerSource: 'Voice command: Sleep',
+            visionEvent: 'none',
+          });
+          break;
+        case 'love':
+          dispatchRoboState('affectionate', {
+            isUserInteraction: true,
+            gaze: { x: 0, y: 0 },
+            awardBond: 2,
+            triggerSource: 'Voice command: Love you',
+            visionEvent: 'none',
+          });
+          break;
+        case 'shake':
+          triggerShakeReaction(Math.random() > 0.5 ? 1 : -1, 0.85);
+          break;
+        case 'hello':
+          dispatchRoboState('waving', {
+            isUserInteraction: true,
+            antennaTwitch: true,
+            awardBond: 1,
+            triggerSource: 'Voice command: Hello',
+            visionEvent: 'none',
+          });
+          break;
+      }
+    },
+    [triggerGalibooSpecial, triggerDanceGroove, dispatchRoboState, triggerShakeReaction]
+  );
+
+  const handleAudioEvent = useCallback(
+    (event: Exclude<AudioEventResult['event'], 'none'>) => {
+      if (event === 'clap') {
+        dispatchRoboState('surprised', {
+          isUserInteraction: true,
+          gaze: { x: 0, y: -0.2 },
+          antennaTwitch: true,
+          triggerSource: 'Sharp clap heard!',
+          visionEvent: 'none',
+        });
+      } else if (event === 'music_groove') {
+        triggerDanceGroove();
+      } else if (event === 'voice_heard') {
+        dispatchRoboState('listening', {
+          isUserInteraction: true,
+          gaze: { x: 0, y: -0.1 },
+          triggerSource: 'Voice sound detected',
+          visionEvent: 'none',
+        });
+      }
+    },
+    [dispatchRoboState, triggerDanceGroove]
+  );
+
+  const voice = useVoiceAndAudio({
+    enabled: settings.micEnabled,
+    paused: pageHidden,
+    onVoiceCommand: handleVoiceCommand,
+    onAudioEvent: handleAudioEvent,
+  });
+
+  const wakeLock = useWakeLock(settings.wakeLockEnabled && !pageHidden);
+  const pwa = usePWAInstall();
+
+  // Compute live Mood, Seeing & Thinking companion status
+  const companionMind = useMemo(
+    () =>
+      computeCompanionMind({
+        state: machine.state,
+        cameraActive: camera.status === 'active',
+        cameraSceneSummary: camera.sceneSummary,
+        lastVisionEvent,
+        micActive: voice.status === 'active',
+        lastHeardWord: voice.lastHeardWord,
+        lastTriggerSource,
+        sequenceId: machine.sequenceId,
+      }),
+    [
+      machine.state,
+      machine.sequenceId,
+      camera.status,
+      camera.sceneSummary,
+      lastVisionEvent,
+      voice.status,
+      voice.lastHeardWord,
+      lastTriggerSource,
+    ]
+  );
+
+  const handleToggleCamera = useCallback(async () => {
+    if (camera.status === 'active' || settings.cameraEnabled) {
+      camera.stopCamera();
+      updateSettings({ cameraEnabled: false });
+      showNotice('Camera vision turned off');
+      return;
+    }
+    const nextStatus = await camera.requestCamera();
+    if (nextStatus === 'active') {
+      updateSettings({ cameraEnabled: true });
+      showNotice('Camera vision active — wave, cover lens, or lean in');
+    } else if (nextStatus === 'denied') {
+      updateSettings({ cameraEnabled: false });
+      showNotice('Camera permission was denied');
+    } else {
+      updateSettings({ cameraEnabled: false });
+      showNotice('Camera is not available in this browser');
+    }
+  }, [camera, settings.cameraEnabled, updateSettings, showNotice]);
+
+  const handleToggleMic = useCallback(async () => {
+    if (voice.status === 'active' || settings.micEnabled) {
+      voice.stopMic();
+      updateSettings({ micEnabled: false });
+      showNotice('Microphone turned off');
+      return;
+    }
+    const nextStatus = await voice.requestMic();
+    if (nextStatus === 'active') {
+      updateSettings({ micEnabled: true });
+      showNotice('Listening — say "Galiboo", clap, or play music');
+    } else if (nextStatus === 'denied') {
+      updateSettings({ micEnabled: false });
+      showNotice('Microphone permission was denied');
+    } else {
+      updateSettings({ micEnabled: false });
+      showNotice('Microphone is not available in this browser');
+    }
+  }, [voice, settings.micEnabled, updateSettings, showNotice]);
+
+  const handleRequestMotionPermission = useCallback(async () => {
+    const result = await motion.requestPermission();
+    if (result === 'granted' || result === 'active') {
+      updateSettings({ motionEnabled: true });
+      showNotice('Motion sensors enabled');
+    } else if (result === 'denied') {
+      showNotice('Motion sensor permission was denied');
+    } else {
+      showNotice('Motion sensors are not available in this browser');
+    }
+  }, [motion, updateSettings, showNotice]);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    if (!fullscreenSupported) {
+      showNotice('Fullscreen is not supported in this browser');
+      return;
+    }
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      showNotice('Fullscreen blocked by browser — try Immersive Mode');
+    }
+  }, [fullscreenSupported, showNotice]);
+
+  const handleToggleImmersive = useCallback(() => {
+    setImmersiveMode((prev) => {
+      const next = !prev;
+      setImmersiveRevealVisible(false);
+      if (next) {
+        showNotice('Tap bottom-right or press Esc to exit');
+      } else {
+        setFeedbackNotice(null);
+      }
+      return next;
+    });
+  }, [showNotice]);
+
+  const handleRevealImmersiveExit = useCallback(() => {
+    setImmersiveRevealVisible(true);
+    if (immersiveRevealTimerRef.current !== null) {
+      window.clearTimeout(immersiveRevealTimerRef.current);
+    }
+    immersiveRevealTimerRef.current = window.setTimeout(() => {
+      setImmersiveRevealVisible(false);
+    }, 3600);
+  }, []);
+
+  const handleInstallPWA = useCallback(async () => {
+    const outcome = await pwa.promptInstall();
+    if (outcome === 'accepted') {
+      showNotice('Galiboo installed');
+    }
+  }, [pwa, showNotice]);
+
+  const handlePreviewVisionEvent = useCallback(
+    (event: Exclude<VisionEventKind, 'none'>) => {
+      bumpControlsVisibility();
+      handleVisionEvent({
+        event,
+        faceX: event === 'side_peek' ? 0.75 : 0,
+        sceneSummary: 'Previewed camera reaction',
+      });
+    },
+    [bumpControlsVisibility, handleVisionEvent]
+  );
+
+  // Keyboard shortcuts on stage
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (settingsOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape' && immersiveMode) {
+        e.preventDefault();
+        setImmersiveMode(false);
+        setImmersiveRevealVisible(false);
+        setFeedbackNotice(null);
+      } else if (e.key === 'c' || e.key === 'C') {
+        e.preventDefault();
+        handleToggleClockMode();
+      } else if (e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        triggerShakeReaction(Math.random() > 0.5 ? 1 : -1, 0.85);
+      } else if (e.key === 'g' || e.key === 'G') {
+        e.preventDefault();
+        triggerGalibooSpecial();
+      } else if (e.key === 'd' || e.key === 'D') {
+        e.preventDefault();
+        triggerDanceGroove();
+      } else if (e.key === 'w' || e.key === 'W') {
+        e.preventDefault();
+        dispatchRoboState('waving', {
+          isUserInteraction: true,
+          antennaTwitch: true,
+          awardBond: 1,
+          triggerSource: 'Waving hello!',
+          visionEvent: 'wave_detected',
+        });
+      } else if (e.key === 'i' || e.key === 'I') {
+        e.preventDefault();
+        handleToggleImmersive();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    settingsOpen,
+    immersiveMode,
+    handleToggleClockMode,
+    triggerShakeReaction,
+    triggerGalibooSpecial,
+    triggerDanceGroove,
+    dispatchRoboState,
+    handleToggleImmersive,
+  ]);
+
+  // Unified pointer gesture handlers (tap, rapid-tap, long-press, continuous head-rub petting)
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+    lastPetPosRef.current = null;
+    petStrokeDistanceRef.current = 0;
+  }, []);
+
+  const handleZonePointerDown = useCallback(
+    (_zone: RoboTouchZone, e: React.PointerEvent<SVGElement>) => {
+      e.stopPropagation();
+      bumpControlsVisibility();
+      clearLongPress();
+      longPressFiredRef.current = false;
+      longPressOriginRef.current = { x: e.clientX, y: e.clientY };
+      lastPetPosRef.current = { x: e.clientX, y: e.clientY };
+      petStrokeDistanceRef.current = 0;
+
+      longPressTimerRef.current = window.setTimeout(() => {
+        longPressFiredRef.current = true;
+        longPressTimerRef.current = null;
+        dispatchRoboState('affectionate', {
+          isUserInteraction: true,
+          gaze: { x: 0, y: 0 },
+          awardBond: 2,
+          triggerSource: 'pet',
+          visionEvent: 'none',
+        });
+      }, LONG_PRESS_MS);
+    },
+    [bumpControlsVisibility, clearLongPress, dispatchRoboState]
+  );
+
+  // Continuous gentle head-rub petting gesture
+  const handleZonePointerMove = useCallback(
+    (zone: RoboTouchZone, e: React.PointerEvent<SVGElement>) => {
+      if (!lastPetPosRef.current || (zone !== 'head' && zone !== 'eyes')) {
+        return;
+      }
+      const dx = e.clientX - lastPetPosRef.current.x;
+      const dy = e.clientY - lastPetPosRef.current.y;
+      const step = Math.hypot(dx, dy);
+      lastPetPosRef.current = { x: e.clientX, y: e.clientY };
+      petStrokeDistanceRef.current += step;
+
+      if (petStrokeDistanceRef.current > 46 && !longPressFiredRef.current) {
+        longPressFiredRef.current = true;
+        if (longPressTimerRef.current !== null) {
+          window.clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = null;
+        }
+        dispatchRoboState('affectionate', {
+          isUserInteraction: true,
+          gaze: { x: 0, y: 0 },
+          awardBond: 2,
+          triggerSource: 'pet',
+          visionEvent: 'none',
+        });
+      }
+    },
+    [dispatchRoboState]
+  );
+
+  const handleZonePointerUp = useCallback(
+    (zone: RoboTouchZone, e: React.PointerEvent<SVGElement>) => {
+      e.stopPropagation();
+      const origin = longPressOriginRef.current;
+      clearLongPress();
+
+      if (longPressFiredRef.current) {
+        longPressFiredRef.current = false;
+        return;
+      }
+
+      if (origin) {
+        const dist = Math.hypot(e.clientX - origin.x, e.clientY - origin.y);
+        if (dist > 28) {
+          return;
+        }
+      }
+
+      const now = Date.now();
+      const recent = tapStreakRef.current.filter((t) => now - t <= RAPID_TAP_WINDOW_MS);
+      recent.push(now);
+      tapStreakRef.current = recent;
+
+      if (recent.length >= 3) {
+        tapStreakRef.current = [];
+        dispatchRoboState('playful', {
+          isUserInteraction: true,
+          gaze: { x: 0, y: 0 },
+          antennaTwitch: true,
+          awardBond: 1,
+          triggerSource: 'Rapid tickle taps!',
+          visionEvent: 'none',
+        });
+        return;
+      }
+
+      if (zone === 'eyes') {
+        dispatchRoboState('surprised', {
+          isUserInteraction: true,
+          gaze: { x: 0, y: 0 },
+          triggerSource: 'Booped my visor!',
+          visionEvent: 'none',
+        });
+      } else if (zone === 'body') {
+        dispatchRoboState('playful', {
+          isUserInteraction: true,
+          gaze: { x: 0, y: 0 },
+          awardBond: 1,
+          triggerSource: 'Belly tickle!',
+          visionEvent: 'none',
+        });
+      } else {
+        dispatchRoboState('happy', {
+          isUserInteraction: true,
+          gaze: { x: 0, y: -0.1 },
+          antennaTwitch: true,
+          awardBond: 1,
+          triggerSource: 'Friendly tap on head',
+          visionEvent: 'none',
+        });
+      }
+    },
+    [clearLongPress, dispatchRoboState]
+  );
+
+  // Subtle curious gaze when tapping anywhere outside Robo on the OLED canvas
+  const handleStagePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      if (settingsOpen) return;
+      if (e.target !== e.currentTarget) return;
+
+      bumpControlsVisibility();
+      const rect = e.currentTarget.getBoundingClientRect();
+      const nx = ((e.clientX - rect.left) / Math.max(1, rect.width) - 0.5) * 2;
+      const ny = ((e.clientY - rect.top) / Math.max(1, rect.height) - 0.5) * 2;
+
+      dispatchRoboState('curious', {
+        isUserInteraction: true,
+        gaze: { x: nx, y: ny },
+        triggerSource: nx < -0.2 ? 'Checking left side' : nx > 0.2 ? 'Checking right side' : 'Looking closely',
+        visionEvent: 'none',
+      });
+    },
+    [settingsOpen, bumpControlsVisibility, dispatchRoboState]
+  );
+
+  const handleKeyboardActivate = useCallback(() => {
+    bumpControlsVisibility();
+    dispatchRoboState('happy', {
+      isUserInteraction: true,
+      gaze: { x: 0, y: 0 },
+      antennaTwitch: true,
+      awardBond: 1,
+      triggerSource: 'Friendly hello!',
+      visionEvent: 'none',
+    });
+  }, [bumpControlsVisibility, dispatchRoboState]);
+
+  const statusHudVisible = settings.showStatusHud && !immersiveMode;
+
+  return (
+    <main
+      ref={stageRef}
+      onPointerDown={handleStagePointerDown}
+      data-testid="oled-stage"
+      data-immersive={immersiveMode ? 'true' : 'false'}
+      className="relative flex h-[100dvh] w-screen items-center justify-center overflow-hidden bg-black safe-stage"
+    >
+      <h1 className="sr-only">Galiboo — Robo OLED Companion</h1>
+
+      {/* Live Companion Mood, Seeing & Thinking OLED Status Strip */}
+      <CompanionStatus
+        visible={statusHudVisible}
+        mind={companionMind}
+        accentTheme={settings.accentTheme}
+        isClockMode={machine.state === 'clock'}
+      />
+
+      {/* Accessible transient status feedback (positioned cleanly below status HUD to prevent overlap) */}
+      <div
+        role="status"
+        aria-live="polite"
+        className={`pointer-events-none fixed left-1/2 z-40 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-white/10 bg-zinc-950/95 px-4 py-2 text-center text-xs text-slate-200 transition-opacity duration-200 ${
+          statusHudVisible ? 'top-24' : 'top-5'
+        } ${feedbackNotice ? 'opacity-100' : 'opacity-0'}`}
+      >
+        {feedbackNotice ?? ''}
+      </div>
+
+      {/* Central OLED Companion */}
+      <RoboCharacter
+        state={machine.state}
+        displayMode={settings.displayMode}
+        accentTheme={settings.accentTheme}
+        scale={settings.scale}
+        gaze={machine.gaze}
+        antennaTwitch={machine.antennaTwitch}
+        physicsPose={physicsPose}
+        pixelDrift={pixelDrift}
+        audioLevel={voice.audioLevel}
+        micActive={voice.status === 'active'}
+        clockTime={clockTime}
+        paused={pageHidden}
+        reducedMotion={reducedMotion}
+        onZonePointerDown={handleZonePointerDown}
+        onZonePointerMove={handleZonePointerMove}
+        onZonePointerUp={handleZonePointerUp}
+        onZonePointerCancel={clearLongPress}
+        onKeyboardActivate={handleKeyboardActivate}
+      />
+
+      {/* Minimal unobtrusive controls */}
+      <StageControls
+        displayMode={settings.displayMode}
+        isClockMode={machine.state === 'clock'}
+        immersiveMode={immersiveMode}
+        immersiveRevealVisible={immersiveRevealVisible}
+        controlsDimmed={controlsDimmed}
+        cameraActive={camera.status === 'active'}
+        faceVisible={camera.faceVisible}
+        micActive={voice.status === 'active'}
+        onToggleDisplayMode={() =>
+          updateSettings({
+            displayMode: settings.displayMode === 'full' ? 'minimal' : 'full',
+          })
+        }
+        onToggleClockMode={handleToggleClockMode}
+        onToggleImmersive={handleToggleImmersive}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onRevealImmersiveExit={handleRevealImmersiveExit}
+        onStopCamera={() => {
+          camera.stopCamera();
+          updateSettings({ cameraEnabled: false });
+          showNotice('Camera vision turned off');
+        }}
+        onStopMic={() => {
+          voice.stopMic();
+          updateSettings({ micEnabled: false });
+          showNotice('Microphone turned off');
+        }}
+      />
+
+      {/* Accessible Settings Drawer / Sheet */}
+      <SettingsSheet
+        open={settingsOpen}
+        settings={settings}
+        isClockMode={machine.state === 'clock'}
+        isFullscreen={isFullscreen}
+        fullscreenSupported={fullscreenSupported}
+        immersiveMode={immersiveMode}
+        motionSupported={motion.supported}
+        motionRequiresPermission={motion.requiresPermission}
+        motionPermission={motion.permissionState}
+        motionHasData={motion.hasReceivedSensorData}
+        cameraSupported={camera.supported}
+        cameraStatus={camera.status}
+        faceVisible={camera.faceVisible}
+        cameraSceneSummary={camera.sceneSummary}
+        micSupported={voice.micSupported}
+        speechSupported={voice.speechSupported}
+        micStatus={voice.status}
+        lastHeardWord={voice.lastHeardWord}
+        wakeLockSupported={wakeLock.supported}
+        wakeLockActive={wakeLock.active}
+        reducedMotion={reducedMotion}
+        canPromptInstall={pwa.canPromptInstall}
+        isInstalled={pwa.isInstalled}
+        platform={pwa.platform}
+        isOnline={pwa.isOnline}
+        swStatus={pwa.swStatus}
+        onClose={() => setSettingsOpen(false)}
+        onUpdateSettings={updateSettings}
+        onResetSettings={handleResetSettings}
+        onRequestMotionPermission={handleRequestMotionPermission}
+        onToggleCamera={handleToggleCamera}
+        onToggleMic={handleToggleMic}
+        onToggleClockMode={handleToggleClockMode}
+        onPreviewVisionEvent={handlePreviewVisionEvent}
+        onTestShake={() => triggerShakeReaction(Math.random() > 0.5 ? 1 : -1, 0.85)}
+        onCallGaliboo={triggerGalibooSpecial}
+        onTriggerDance={triggerDanceGroove}
+        onToggleFullscreen={handleToggleFullscreen}
+        onEnterImmersive={handleToggleImmersive}
+        onInstallPWA={handleInstallPWA}
+      />
+    </main>
+  );
+}
+
+export default App;
