@@ -235,11 +235,26 @@ export function useVoiceAndAudio({
     }
   }, [micSupported, stopMic]);
 
+  const prevEnabledRef = useRef(enabled);
+
   useEffect(() => {
-    if (!enabled || paused) {
+    const wasEnabled = prevEnabledRef.current;
+    prevEnabledRef.current = enabled;
+
+    if (paused) {
       stopMic();
-      if (!enabled && status === 'active') {
+      if (status === 'active') {
         setStatus('idle');
+      }
+      return;
+    }
+
+    if (!enabled) {
+      if (wasEnabled || status === 'active') {
+        stopMic();
+        if (status === 'active') {
+          setStatus('idle');
+        }
       }
       return;
     }

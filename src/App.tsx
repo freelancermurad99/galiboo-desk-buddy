@@ -734,7 +734,86 @@ export function App() {
     ]
   );
 
+  const startupPermissionRequestedRef = useRef(false);
+
+  // Ask for Camera & Microphone permissions immediately on app entry
+  useEffect(() => {
+    if (startupPermissionRequestedRef.current || pageHidden) return;
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      return;
+    }
+    startupPermissionRequestedRef.current = true;
+
+    let cancelled = false;
+
+    const requestInitialPermissions = async () => {
+      // Try requesting both Camera & Microphone together in a single browser prompt
+      try {
+        const probeStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user' },
+          audio: true,
+        });
+        for (const track of probeStream.getTracks()) {
+          track.stop();
+        }
+        if (!cancelled) {
+          updateSettings({ cameraEnabled: true, micEnabled: true });
+        }
+        return;
+      } catch {
+        // Fall back to requesting Camera and Microphone individually (e.g. if one device is missing)
+      }
+
+      let camGranted = false;
+      let micGranted = false;
+
+      try {
+        const camStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user' },
+          audio: false,
+        });
+        for (const track of camStream.getTracks()) {
+          track.stop();
+        }
+        camGranted = true;
+      } catch {
+        // Camera denied or unavailable
+      }
+
+      try {
+        const micStream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: false,
+        });
+        for (const track of micStream.getTracks()) {
+          track.stop();
+        }
+        micGranted = true;
+      } catch {
+        // Microphone denied or unavailable
+      }
+
+      if (!cancelled && (camGranted || micGranted)) {
+        updateSettings({
+          ...(camGranted ? { cameraEnabled: true } : {}),
+          ...(micGranted ? { micEnabled: true } : {}),
+        });
+      }
+    };
+
+    void requestInitialPermissions();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pageHidden, updateSettings]);
+
   const handleToggleCamera = useCallback(async () => {
+    bumpControlsVisibility();
     if (camera.status === 'active' || settings.cameraEnabled) {
       camera.stopCamera();
       updateSettings({ cameraEnabled: false });
@@ -752,9 +831,10 @@ export function App() {
       updateSettings({ cameraEnabled: false });
       showNotice('Camera is not available in this browser');
     }
-  }, [camera, settings.cameraEnabled, updateSettings, showNotice]);
+  }, [bumpControlsVisibility, camera, settings.cameraEnabled, updateSettings, showNotice]);
 
   const handleToggleMic = useCallback(async () => {
+    bumpControlsVisibility();
     if (voice.status === 'active' || settings.micEnabled) {
       voice.stopMic();
       updateSettings({ micEnabled: false });
@@ -772,7 +852,7 @@ export function App() {
       updateSettings({ micEnabled: false });
       showNotice('Microphone is not available in this browser');
     }
-  }, [voice, settings.micEnabled, updateSettings, showNotice]);
+  }, [bumpControlsVisibility, voice, settings.micEnabled, updateSettings, showNotice]);
 
   const handleRequestMotionPermission = useCallback(async () => {
     const result = await motion.requestPermission();
@@ -1128,16 +1208,8 @@ export function App() {
         onToggleImmersive={handleToggleImmersive}
         onOpenSettings={() => setSettingsOpen(true)}
         onRevealImmersiveExit={handleRevealImmersiveExit}
-        onStopCamera={() => {
-          camera.stopCamera();
-          updateSettings({ cameraEnabled: false });
-          showNotice('Camera vision turned off');
-        }}
-        onStopMic={() => {
-          voice.stopMic();
-          updateSettings({ micEnabled: false });
-          showNotice('Microphone turned off');
-        }}
+        onToggleCamera={handleToggleCamera}
+        onToggleMic={handleToggleMic}
       />
 
       {/* Accessible Settings Drawer / Sheet */}

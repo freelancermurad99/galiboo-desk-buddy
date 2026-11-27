@@ -215,11 +215,26 @@ export function useCameraVision({
     }
   }, [supported, stopCamera]);
 
+  const prevEnabledRef = useRef(enabled);
+
   useEffect(() => {
-    if (!enabled || paused) {
+    const wasEnabled = prevEnabledRef.current;
+    prevEnabledRef.current = enabled;
+
+    if (paused) {
       stopCamera();
-      if (!enabled && status === 'active') {
+      if (status === 'active') {
         setStatus('idle');
+      }
+      return;
+    }
+
+    if (!enabled) {
+      if (wasEnabled || status === 'active') {
+        stopCamera();
+        if (status === 'active') {
+          setStatus('idle');
+        }
       }
       return;
     }

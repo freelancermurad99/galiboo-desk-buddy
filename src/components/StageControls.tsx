@@ -1,5 +1,16 @@
 import React from 'react';
-import { Camera, Clock, Eye, Maximize2, Mic, Minimize2, Settings2, Smile } from 'lucide-react';
+import {
+  Camera,
+  CameraOff,
+  Clock,
+  Eye,
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  Settings2,
+  Smile,
+} from 'lucide-react';
 import type { DisplayMode } from '../core/settings';
 
 interface StageControlsProps {
@@ -16,8 +27,8 @@ interface StageControlsProps {
   onToggleImmersive: () => void;
   onOpenSettings: () => void;
   onRevealImmersiveExit: () => void;
-  onStopCamera: () => void;
-  onStopMic: () => void;
+  onToggleCamera: () => void;
+  onToggleMic: () => void;
 }
 
 export const StageControls: React.FC<StageControlsProps> = ({
@@ -34,8 +45,8 @@ export const StageControls: React.FC<StageControlsProps> = ({
   onToggleImmersive,
   onOpenSettings,
   onRevealImmersiveExit,
-  onStopCamera,
-  onStopMic,
+  onToggleCamera,
+  onToggleMic,
 }) => {
   if (immersiveMode) {
     return (
@@ -68,35 +79,76 @@ export const StageControls: React.FC<StageControlsProps> = ({
 
   return (
     <>
-      {/* Live Camera / Mic privacy quick-off indicators (rendered ONLY when stream is genuinely active) */}
-      {(cameraActive || micActive) && (
-        <div className="fixed safe-corner-left z-30 flex items-center gap-1.5">
-          {cameraActive && (
-            <button
-              type="button"
-              onClick={onStopCamera}
-              aria-label="Camera vision active — tap to turn off"
-              title={faceVisible ? 'Camera active (face detected) — tap to turn off' : 'Camera active — tap to turn off'}
-              className="flex h-11 items-center gap-2 rounded-full border border-sky-400/30 bg-zinc-950/85 px-3 text-xs font-medium text-sky-300 transition-colors hover:border-rose-400/40 hover:text-rose-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-            >
-              <Camera className="h-4 w-4" aria-hidden="true" />
-              <span className="hidden sm:inline">{faceVisible ? 'Watching' : 'Camera'}</span>
-            </button>
+      {/* Persistent Camera & Mic toggle controls (always stay on stage even when turned off) */}
+      <div
+        className={`fixed safe-corner-left z-30 flex items-center gap-1.5 transition-opacity duration-500 ${
+          !cameraActive && !micActive && controlsDimmed
+            ? 'opacity-40 hover:opacity-100 focus-within:opacity-100'
+            : 'opacity-90 hover:opacity-100'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={onToggleCamera}
+          aria-pressed={cameraActive}
+          aria-label={
+            cameraActive
+              ? 'Camera vision active — tap to turn off'
+              : 'Camera vision off — tap to turn on'
+          }
+          title={
+            cameraActive
+              ? faceVisible
+                ? 'Camera active (face detected) — tap to turn off'
+                : 'Camera active — tap to turn off'
+              : 'Camera off — tap to turn on'
+          }
+          className={`flex h-11 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            cameraActive
+              ? 'border-sky-400/35 bg-zinc-950/85 text-sky-300 hover:border-rose-400/40 hover:text-rose-300'
+              : 'border-white/10 bg-zinc-950/80 text-slate-400 hover:border-sky-400/40 hover:text-sky-300'
+          }`}
+        >
+          {cameraActive ? (
+            <Camera className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <CameraOff className="h-4 w-4" aria-hidden="true" />
           )}
-          {micActive && (
-            <button
-              type="button"
-              onClick={onStopMic}
-              aria-label="Microphone listening — tap to turn off"
-              title="Mic listening for Galiboo & sounds — tap to turn off"
-              className="flex h-11 items-center gap-2 rounded-full border border-emerald-400/30 bg-zinc-950/85 px-3 text-xs font-medium text-emerald-300 transition-colors hover:border-rose-400/40 hover:text-rose-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-            >
-              <Mic className="h-4 w-4" aria-hidden="true" />
-              <span className="hidden sm:inline">Listening</span>
-            </button>
+          <span className="hidden sm:inline">
+            {cameraActive ? (faceVisible ? 'Watching' : 'Camera') : 'Cam Off'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleMic}
+          aria-pressed={micActive}
+          aria-label={
+            micActive
+              ? 'Microphone listening — tap to turn off'
+              : 'Microphone off — tap to turn on'
+          }
+          title={
+            micActive
+              ? 'Mic listening for Galiboo & sounds — tap to turn off'
+              : 'Microphone off — tap to turn on'
+          }
+          className={`flex h-11 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            micActive
+              ? 'border-emerald-400/35 bg-zinc-950/85 text-emerald-300 hover:border-rose-400/40 hover:text-rose-300'
+              : 'border-white/10 bg-zinc-950/80 text-slate-400 hover:border-emerald-400/40 hover:text-emerald-300'
+          }`}
+        >
+          {micActive ? (
+            <Mic className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <MicOff className="h-4 w-4" aria-hidden="true" />
           )}
-        </div>
-      )}
+          <span className="hidden sm:inline">
+            {micActive ? 'Listening' : 'Mic Off'}
+          </span>
+        </button>
+      </div>
 
       {/* Minimal bottom-right controls */}
       <div
