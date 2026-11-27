@@ -237,6 +237,22 @@
   }
 }
 
+@keyframes robo-arm-greet-wave-left {
+  0%,
+  100% {
+    transform: rotate(118deg) translateY(-8px);
+  }
+  25% {
+    transform: rotate(142deg) translateY(-10px);
+  }
+  50% {
+    transform: rotate(106deg) translateY(-7px);
+  }
+  75% {
+    transform: rotate(140deg) translateY(-10px);
+  }
+}
+
 @keyframes robo-beacon-expand {
   0% {
     opacity: 0.85;
@@ -393,6 +409,10 @@
 
 .robo-arm-greet {
   animation: robo-arm-greet-wave 0.62s ease-in-out infinite;
+}
+
+.robo-arm-greet-left {
+  animation: robo-arm-greet-wave-left 0.62s ease-in-out infinite;
 }
 
 .robo-beacon-ring {

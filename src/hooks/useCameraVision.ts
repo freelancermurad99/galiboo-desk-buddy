@@ -104,6 +104,8 @@ export function useCameraVision({
   const lastRecognizedRef = useRef<string | null>(null);
   const lastPersonGreetedAtRef = useRef<Map<string, number>>(new Map());
   const faceAbsentFramesRef = useRef(0);
+  const smoothGazeRef = useRef<{ x: number; y: number; roll: number }>({ x: 0, y: 0, roll: 0 });
+  const emittedGazeRef = useRef<{ x: number; y: number; roll: number }>({ x: 0, y: 0, roll: 0 });
 
   // Cooldowns for MediaPipe AI expressions & hand gestures
   const lastAiExprRef = useRef<{ expr: MediaPipeExpression; count: number; firedAt: number }>({
@@ -152,6 +154,26 @@ export function useCameraVision({
     setFaceVisible(false);
     setSceneSummary(null);
     setRecognizedName(null);
+  }, []);
+
+  // Low-pass EMA filter + deadzone eliminates camera micro-jitter so head & eyes glide smoothly
+  const emitSmoothGaze = useCallback((targetX: number, targetY: number, targetRoll: number) => {
+    const s = smoothGazeRef.current;
+    s.x += (targetX - s.x) * 0.22;
+    s.y += (targetY - s.y) * 0.22;
+    s.roll += (targetRoll - s.roll) * 0.18;
+
+    const e = emittedGazeRef.current;
+    if (
+      Math.abs(s.x - e.x) >= 0.03 ||
+      Math.abs(s.y - e.y) >= 0.03 ||
+      Math.abs(s.roll - e.roll) >= 1.4
+    ) {
+      e.x = Number(s.x.toFixed(3));
+      e.y = Number(s.y.toFixed(3));
+      e.roll = Number(s.roll.toFixed(1));
+      onGazeRef.current({ x: e.x, y: e.y }, e.roll);
+    }
   }, []);
 
   const captureFaceDescriptor = useCallback((): number[] | null => {
@@ -258,10 +280,7 @@ export function useCameraVision({
               mpRes.hand.pointerY !== null
             ) {
               aiHandledGaze = true;
-              onGazeRef.current(
-                { x: mpRes.hand.pointerX, y: mpRes.hand.pointerY },
-                mpRes.hand.pointerX * 10
-              );
+              emitSmoothGaze(mpRes.hand.pointerX, mpRes.hand.pointerY, mpRes.hand.pointerX * 8);
             }
 
             if (mpRes.faceDetected) {
@@ -281,18 +300,18 @@ export function useCameraVision({
                   : 'neutral';
               headRoll = mpRes.headPose.roll;
 
-              // Combine head yaw + face screen position for ultra-responsive 1:1 head & eye mirroring
+              // Smoothly blend head yaw + face position for silky 1:1 head & eye tracking
               if (!aiHandledGaze) {
                 aiHandledGaze = true;
                 const combinedX = Math.max(
-                  -1,
-                  Math.min(1, mpRes.faceX * 0.6 + mpRes.headPose.yaw * 0.75)
+                  -0.95,
+                  Math.min(0.95, mpRes.faceX * 0.55 + mpRes.headPose.yaw * 0.65)
                 );
                 const combinedY = Math.max(
-                  -0.85,
-                  Math.min(0.85, mpRes.faceY * 0.55 + mpRes.headPose.pitch * 0.7)
+                  -0.75,
+                  Math.min(0.75, mpRes.faceY * 0.5 + mpRes.headPose.pitch * 0.6)
                 );
-                onGazeRef.current({ x: combinedX, y: combinedY }, headRoll);
+                emitSmoothGaze(combinedX, combinedY, headRoll);
               }
 
               // Debounced MediaPipe AI expression triggers (Smile, Angry, Surprised, Wink, Kiss)
@@ -393,7 +412,7 @@ export function useCameraVision({
         }
 
         if (!aiHandledGaze && result.gaze) {
-          onGazeRef.current(result.gaze, headRoll);
+          emitSmoothGaze(result.gaze.x, result.gaze.y, headRoll);
         }
 
         // When MediaPipe is active, let MediaPipe handle expression & hand events accurately

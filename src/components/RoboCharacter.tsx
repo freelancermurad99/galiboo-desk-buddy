@@ -130,27 +130,27 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
   const isSpecial = state === 'galiboo_special' || state === 'proud';
   const isClock = state === 'clock';
 
-  // Instant, expressive eye & head tracking (locked centered in Visor Clock mode)
-  const eyeOffsetX = isClock || rpsOverlay ? 0 : gaze.x * (reducedMotion ? 5 : 13);
-  const eyeOffsetY = isClock || rpsOverlay ? 0 : gaze.y * (reducedMotion ? 3 : 8);
-  const headShiftX = isClock || reducedMotion || isPhysicsActive ? 0 : gaze.x * 6;
-  const headShiftY = isClock || reducedMotion || isPhysicsActive ? 0 : gaze.y * 3.5;
+  // Silky-smooth eye & head tracking (locked centered in Visor Clock / RPS mode)
+  const eyeOffsetX = isClock || rpsOverlay ? 0 : gaze.x * (reducedMotion ? 4 : 11);
+  const eyeOffsetY = isClock || rpsOverlay ? 0 : gaze.y * (reducedMotion ? 3 : 7);
+  const headShiftX = isClock || reducedMotion || isPhysicsActive ? 0 : gaze.x * 3.5;
+  const headShiftY = isClock || reducedMotion || isPhysicsActive ? 0 : gaze.y * 2;
 
-  // Head tilt mirrors the user's 3D head roll & turn in real time
+  // Head tilt glides smoothly with user's 3D head roll & gaze
   let headTilt = 0;
   if (isPhysicsActive) {
     headTilt = physicsPose.headLag;
   } else if (!reducedMotion && !isClock) {
-    if (Math.abs(headRoll) > 2.5) headTilt = Math.max(-20, Math.min(20, headRoll * 0.85));
-    else if (state === 'curious' || state === 'listening') headTilt = gaze.x * 12 || (gaze.x >= 0 ? 8 : -8);
-    else if (state === 'sleepy' || state === 'cozy' || state === 'yawning') headTilt = -5;
-    else if (state === 'affectionate' || state === 'shy' || state === 'kiss') headTilt = 5 + gaze.x * 5;
-    else if (state === 'waving') headTilt = waveSide === 'left' ? 6 : -6;
-    else if (state === 'pouting') headTilt = -9;
-    else if (state === 'sneezing') headTilt = 10;
-    else if (state === 'dazzled') headTilt = -7;
-    else if (state === 'angry') headTilt = gaze.x * 6;
-    else headTilt = gaze.x * 11;
+    if (Math.abs(headRoll) > 3.5) headTilt = Math.max(-16, Math.min(16, headRoll * 0.72));
+    else if (state === 'curious' || state === 'listening') headTilt = gaze.x * 9 || (gaze.x >= 0 ? 7 : -7);
+    else if (state === 'sleepy' || state === 'cozy' || state === 'yawning') headTilt = -4;
+    else if (state === 'affectionate' || state === 'shy' || state === 'kiss') headTilt = 4 + gaze.x * 4;
+    else if (state === 'waving') headTilt = waveSide === 'left' ? 5 : -5;
+    else if (state === 'pouting') headTilt = -8;
+    else if (state === 'sneezing') headTilt = 9;
+    else if (state === 'dazzled') headTilt = -6;
+    else if (state === 'angry') headTilt = gaze.x * 5;
+    else headTilt = gaze.x * 8;
   }
 
   // Container animation class (paused while physics loop drives exact coordinates)
@@ -760,26 +760,24 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
                 </g>
               </g>
 
-              {/* Left Arm (mirrors left-hand or two-hand gestures!) */}
+              {/* Left Arm (mirrors left-hand or two-hand gestures smoothly!) */}
               <g
                 data-part="arm-left"
                 className={
-                  !isPhysicsActive &&
-                  (state === 'playful' ||
-                    state === 'dancing' ||
-                    (state === 'waving' && (waveSide === 'left' || waveSide === 'both')))
-                    ? 'robo-arm-left-wave'
+                  !isPhysicsActive
+                    ? state === 'waving' && (waveSide === 'left' || waveSide === 'both')
+                      ? 'robo-arm-greet-left'
+                      : state === 'playful' || state === 'dancing'
+                        ? 'robo-arm-left-wave'
+                        : ''
                     : ''
                 }
                 style={{
                   transformOrigin: '80px 218px',
-                  transform:
-                    state === 'waving' && (waveSide === 'left' || waveSide === 'both')
-                      ? 'rotate(128deg) translateY(-10px)'
-                      : leftArmTransform,
+                  transform: leftArmTransform,
                   transition: isPhysicsActive
                     ? 'none'
-                    : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
                 }}
               >
                 <rect
@@ -795,7 +793,7 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
                 <circle cx="67" cy="242" r="3" fill={palette.primary} opacity="0.6" />
               </g>
 
-              {/* Right Arm (mirrors right-hand or two-hand gestures!) */}
+              {/* Right Arm (mirrors right-hand or two-hand gestures smoothly!) */}
               <g
                 data-part="arm-right"
                 className={
@@ -859,14 +857,38 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
                   stroke="#1E293B"
                   strokeWidth="1.25"
                 />
-                <circle
-                  cx="140"
-                  cy="231"
-                  r={isSpecial ? 7.5 : state === 'affectionate' || state === 'happy' ? 6.5 : 5}
-                  fill={isSpecial ? '#FDE68A' : state === 'affectionate' ? palette.bright : palette.primary}
-                  opacity={state === 'sleepy' ? 0.38 : 0.92}
-                  style={{ transition: 'all 260ms ease' }}
-                />
+                {/* Sleek Chest OLED Music Equalizer (keeps Robo's face & mouth 100% clean!) */}
+                {state === 'dancing' || (micActive && audioLevel > 0.16) ? (
+                  <g data-part="chest-eq-bars">
+                    {[0, 1, 2, 3, 4].map((idx) => {
+                      const barH = Math.max(
+                        4,
+                        Math.min(16, 5 + ((idx * 4 + Math.round(audioLevel * 28)) % 12))
+                      );
+                      return (
+                        <rect
+                          key={idx}
+                          x={124 + idx * 7}
+                          y={239 - barH}
+                          width="4"
+                          height={barH}
+                          rx="2"
+                          fill={idx % 2 === 0 ? palette.primary : palette.bright}
+                          style={{ transition: 'height 140ms ease, y 140ms ease' }}
+                        />
+                      );
+                    })}
+                  </g>
+                ) : (
+                  <circle
+                    cx="140"
+                    cy="231"
+                    r={isSpecial ? 7.5 : state === 'affectionate' || state === 'happy' ? 6.5 : 5}
+                    fill={isSpecial ? '#FDE68A' : state === 'affectionate' ? palette.bright : palette.primary}
+                    opacity={state === 'sleepy' ? 0.38 : 0.92}
+                    style={{ transition: 'all 260ms ease' }}
+                  />
+                )}
               </g>
             </g>
 
@@ -880,7 +902,7 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
                   : `translate3d(${headShiftX.toFixed(1)}px, ${headShiftY.toFixed(1)}px, 0) rotate(${headTilt.toFixed(1)}deg)`,
                 transition: isPhysicsActive
                   ? 'none'
-                  : 'transform 140ms cubic-bezier(0.16, 1, 0.3, 1)',
+                  : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
               }}
             >
               {/* Expanding OLED Beacon Signal Rings (Galiboo Wake-Word Celebration or Mic Listening) */}
@@ -1048,7 +1070,7 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
                 data-part="face"
                 style={{
                   transform: `translate3d(${eyeOffsetX.toFixed(1)}px, ${eyeOffsetY.toFixed(1)}px, 0)`,
-                  transition: 'transform 110ms cubic-bezier(0.16, 1, 0.3, 1)',
+                  transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
                 }}
               >
                 {isMinimal && (
@@ -1276,25 +1298,7 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
                       />
                     </g>
 
-                    {/* Live OLED Music Equalizer Bars (dancing or music detected) */}
-                    {(state === 'dancing' || (micActive && audioLevel > 0.14)) && (
-                      <g data-part="eq-bars" opacity="0.85">
-                        {[0, 1, 2, 3, 4, 5, 6].map((idx) => {
-                          const barH = Math.max(4, Math.min(18, 5 + ((idx * 5 + Math.round(audioLevel * 40)) % 14)));
-                          return (
-                            <rect
-                              key={idx}
-                              x={106 + idx * 10}
-                              y={173 - barH}
-                              width="5"
-                              height={barH}
-                              rx="2.5"
-                              fill={idx % 2 === 0 ? palette.primary : palette.bright}
-                            />
-                          );
-                        })}
-                      </g>
-                    )}
+
                   </>
                 )}
               </g>

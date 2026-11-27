@@ -74,6 +74,7 @@ export function useVoiceAndAudio({
   const activityRef = useRef(createAudioActivityState());
   const lastCommandAtRef = useRef(0);
   const shouldKeepListeningRef = useRef(false);
+  const lastEmittedLevelRef = useRef(0);
 
   useEffect(() => {
     onVoiceRef.current = onVoiceCommand;
@@ -162,7 +163,11 @@ export function useVoiceAndAudio({
           const rms = Math.sqrt(sumSq / timeData.length);
           const result = evaluateAudioRms(activityRef.current, rms, performance.now());
           activityRef.current = result.nextState;
-          setAudioLevel(result.level);
+          const roundedLevel = Number(result.level.toFixed(2));
+          if (Math.abs(roundedLevel - lastEmittedLevelRef.current) >= 0.06) {
+            lastEmittedLevelRef.current = roundedLevel;
+            setAudioLevel(roundedLevel);
+          }
 
           if (result.event !== 'none') {
             onAudioRef.current(result.event);
