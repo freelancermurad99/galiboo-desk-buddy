@@ -746,55 +746,68 @@ export function App() {
     ) {
       return;
     }
-    startupPermissionRequestedRef.current = true;
 
+    const needCam = !settingsRef.current.cameraEnabled;
+    const needMic = !settingsRef.current.micEnabled;
+    if (!needCam && !needMic) {
+      startupPermissionRequestedRef.current = true;
+      return;
+    }
+
+    startupPermissionRequestedRef.current = true;
     let cancelled = false;
 
     const requestInitialPermissions = async () => {
-      // Try requesting both Camera & Microphone together in a single browser prompt
-      try {
-        const probeStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user' },
-          audio: true,
-        });
-        for (const track of probeStream.getTracks()) {
-          track.stop();
+      // Request both Camera & Microphone together when neither is enabled yet
+      if (needCam && needMic) {
+        try {
+          const probeStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user' },
+            audio: true,
+          });
+          for (const track of probeStream.getTracks()) {
+            track.stop();
+          }
+          if (!cancelled) {
+            updateSettings({ cameraEnabled: true, micEnabled: true });
+          }
+          return;
+        } catch {
+          // Fall back to requesting individually (e.g. if one hardware device is missing)
         }
-        if (!cancelled) {
-          updateSettings({ cameraEnabled: true, micEnabled: true });
-        }
-        return;
-      } catch {
-        // Fall back to requesting Camera and Microphone individually (e.g. if one device is missing)
       }
 
       let camGranted = false;
       let micGranted = false;
 
-      try {
-        const camStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user' },
-          audio: false,
-        });
-        for (const track of camStream.getTracks()) {
-          track.stop();
+      if (needCam) {
+        try {
+          const camStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user' },
+            audio: false,
+          });
+          for (const track of camStream.getTracks()) {
+            track.stop();
+          }
+          camGranted = true;
+        } catch {
+          // Camera denied or unavailable
         }
-        camGranted = true;
-      } catch {
-        // Camera denied or unavailable
       }
 
-      try {
-        const micStream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: false,
-        });
-        for (const track of micStream.getTracks()) {
-          track.stop();
+      if (needMic) {
+        try {
+          const micStream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: false,
+          });
+          for (const track of micStream.getTracks()) {
+            track.stop();
+          }
+          micGranted = true;
+        } catch {
+          // Microphone denied or unavailable
         }
-        micGranted = true;
-      } catch {
-        // Microphone denied or unavailable
       }
 
       if (!cancelled && (camGranted || micGranted)) {
