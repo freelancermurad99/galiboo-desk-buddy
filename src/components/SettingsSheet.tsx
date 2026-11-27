@@ -186,7 +186,10 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   useEffect(() => {
     if (!open) return;
     closeButtonRef.current?.focus();
+  }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
