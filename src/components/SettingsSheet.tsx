@@ -4,6 +4,7 @@ import {
   Clock,
   Download,
   Flame,
+  Gamepad2,
   Mic,
   Moon,
   Music,
@@ -14,6 +15,7 @@ import {
   Sparkles,
   Star,
   Sun,
+  Timer,
   UserPlus,
   Waves,
   X,
@@ -27,7 +29,7 @@ import {
   type GalibooSettings,
 } from '../core/settings';
 import type { VisionEventKind } from '../core/visionEngine';
-import type { CameraStatus } from '../hooks/useCameraVision';
+import type { CameraStatus, VisionAiMode } from '../hooks/useCameraVision';
 import type { MotionPermissionState } from '../hooks/useMotionSensors';
 import type { MicStatus } from '../hooks/useVoiceAndAudio';
 
@@ -44,10 +46,12 @@ interface SettingsSheetProps {
   motionHasData: boolean;
   cameraSupported: boolean;
   cameraStatus: CameraStatus;
+  visionAiMode: VisionAiMode;
   faceVisible: boolean;
   cameraSceneSummary: string | null;
   faceProfiles: FaceProfile[];
   recognizedName: string | null;
+  focusActive: boolean;
   micSupported: boolean;
   speechSupported: boolean;
   micStatus: MicStatus;
@@ -67,6 +71,8 @@ interface SettingsSheetProps {
   onToggleCamera: () => void;
   onToggleMic: () => void;
   onToggleClockMode: () => void;
+  onStartRpsGame: () => void;
+  onToggleFocusTimer: () => void;
   onSaveFaceProfile: (name: string) => void;
   onRemoveFaceProfile: (id: string) => void;
   onPreviewVisionEvent: (event: Exclude<VisionEventKind, 'none'>) => void;
@@ -147,10 +153,12 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   motionHasData,
   cameraSupported,
   cameraStatus,
+  visionAiMode,
   faceVisible,
   cameraSceneSummary,
   faceProfiles,
   recognizedName,
+  focusActive,
   micSupported,
   speechSupported,
   micStatus,
@@ -170,6 +178,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onToggleCamera,
   onToggleMic,
   onToggleClockMode,
+  onStartRpsGame,
+  onToggleFocusTimer,
   onSaveFaceProfile,
   onRemoveFaceProfile,
   onPreviewVisionEvent,
@@ -505,14 +515,57 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </button>
             </div>
 
+            <div className="flex items-center justify-between rounded-xl border border-white/10 bg-black/50 px-3 py-2 text-[11px]">
+              <span className="text-slate-400">Vision AI Engine</span>
+              <span
+                className={
+                  visionAiMode === 'mediapipe'
+                    ? 'font-semibold text-emerald-300'
+                    : visionAiMode === 'loading'
+                      ? 'font-medium text-amber-300'
+                      : 'text-slate-300'
+                }
+              >
+                {visionAiMode === 'mediapipe'
+                  ? 'MediaPipe 3D AI Active'
+                  : visionAiMode === 'loading'
+                    ? 'Loading MediaPipe AI...'
+                    : 'Local Pixel Engine'}
+              </span>
+            </div>
+
             <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onStartRpsGame();
+                }}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              >
+                <Gamepad2 className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+                <span>Play ✊✋✌️</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onToggleFocusTimer();
+                }}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-200 transition-colors hover:bg-sky-500/25 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              >
+                <Timer className="h-4 w-4 text-sky-300" aria-hidden="true" />
+                <span>{focusActive ? 'Stop Focus' : 'Focus 25m'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
                   onClose();
                   onCallGaliboo();
                 }}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-2 text-sm font-medium text-amber-200 transition-colors hover:bg-amber-500/25 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-2 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/25 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
               >
                 <Star className="h-4 w-4 text-amber-300" aria-hidden="true" />
                 <span>Call "Galiboo"</span>
@@ -524,7 +577,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   onClose();
                   onTriggerDance();
                 }}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-sm font-medium text-slate-100 transition-colors hover:bg-white/10 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-slate-100 transition-colors hover:bg-white/10 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
               >
                 <Music className="h-4 w-4 text-sky-400" aria-hidden="true" />
                 <span>Dance Groove</span>

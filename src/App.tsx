@@ -4,10 +4,25 @@ import {
   RoboCharacter,
   type ClockDisplayData,
   type RoboTouchZone,
+  type RpsVisorOverlay,
 } from './components/RoboCharacter';
 import { SettingsSheet } from './components/SettingsSheet';
 import { StageControls } from './components/StageControls';
 import { computeCompanionMind } from './core/companionMind';
+import {
+  loadFaceProfiles,
+  removeFaceProfile,
+  upsertFaceProfile,
+  type FaceProfile,
+} from './core/faceProfiles';
+import {
+  evaluateRpsOutcome,
+  formatFocusCountdown,
+  gestureToRpsMove,
+  pickAutonomousPetAction,
+  pickRoboRpsMove,
+  rpsMoveEmoji,
+} from './core/petBehaviors';
 import {
   computeSafeBounds,
   evaluateShakePhysics,
@@ -15,12 +30,6 @@ import {
   SHAKE_TIMING,
   type PhysicsPose,
 } from './core/physics';
-import {
-  loadFaceProfiles,
-  removeFaceProfile,
-  upsertFaceProfile,
-  type FaceProfile,
-} from './core/faceProfiles';
 import {
   loadSettings,
   resetSettings,
@@ -41,7 +50,12 @@ import {
 } from './core/stateMachine';
 import type { VisionEventKind, WaveSide } from './core/visionEngine';
 import type { AudioEventResult, VoiceCommandKind } from './core/voiceCommands';
-import { useCameraVision, type VisionEventPayload } from './hooks/useCameraVision';
+import {
+  useCameraVision,
+  type AiExpressionPayload,
+  type AiGesturePayload,
+  type VisionEventPayload,
+} from './hooks/useCameraVision';
 import { useMotionSensors } from './hooks/useMotionSensors';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { useVoiceAndAudio } from './hooks/useVoiceAndAudio';
@@ -84,6 +98,10 @@ export function App() {
     loadFaceProfiles(typeof window !== 'undefined' ? window.localStorage : null)
   );
   const [waveSide, setWaveSide] = useState<WaveSide>('right');
+  const [headRoll, setHeadRoll] = useState<number>(0);
+  const [fireflyActive, setFireflyActive] = useState<boolean>(false);
+  const [rpsOverlay, setRpsOverlay] = useState<RpsVisorOverlay | null>(null);
+  const [focusSeconds, setFocusSeconds] = useState<number>(0);
   const [greetingBanner, setGreetingBanner] = useState<string | null>(null);
   const [lastVisionEvent, setLastVisionEvent] = useState<VisionEventKind>('none');
   const [lastTriggerSource, setLastTriggerSource] = useState<string | null>(null);
@@ -282,6 +300,12 @@ export function App() {
       if (
         target === 'happy' ||
         target === 'angry' ||
+        target === 'pouting' ||
+        target === 'proud' ||
+        target === 'winking' ||
+        target === 'kiss' ||
+        target === 'sneezing' ||
+        target === 'yawning' ||
         target === 'playful' ||
         target === 'affectionate' ||
         target === 'surprised' ||
@@ -516,8 +540,8 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [machine.state, machine.sequenceId, pageHidden, dispatchRoboState]);
 
-  // Shared live gaze & head tracker (follows you continuously across active states!)
-  const applyAmbientGaze = useCallback((nextGaze: GazeVector) => {
+  // Shared live gaze & 3D head-roll tracker (follows you continuously across active states!)
+  const applyAmbientGaze = useCallback((nextGaze: GazeVector, nextRoll?: number) => {
     const st = machineRef.current.state;
     if (
       reducedMotionRef.current ||
@@ -528,6 +552,9 @@ export function App() {
       st === 'sleepy'
     ) {
       return;
+    }
+    if (typeof nextRoll === 'number') {
+      setHeadRoll(nextRoll);
     }
     setMachine((prev) => {
       if (
@@ -544,6 +571,60 @@ export function App() {
       return next;
     });
   }, []);
+
+  // Autonomous Eilik/EMO-style pet behaviors when relaxing (sneeze, yawn, glowing firefly chase)
+  useEffect(() => {
+    if (pageHidden || settingsOpen || rpsOverlay !== null || machine.state !== 'idle') {
+      return;
+    }
+    const delay = 19_000 + Math.round(Math.random() * 11_000);
+    const timer = window.setTimeout(() => {
+      if (machineRef.current.state !== 'idle') return;
+      const action = pickAutonomousPetAction();
+      if (action === 'sneeze') {
+        dispatchRoboState('sneezing', { triggerSource: 'Achoo!' });
+      } else if (action === 'yawn') {
+        dispatchRoboState('yawning', { triggerSource: 'Big stretch' });
+      } else if (action === 'firefly') {
+        setFireflyActive(true);
+        const steps = [
+          { x: -0.7, y: -0.35 },
+          { x: 0.75, y: -0.4 },
+          { x: -0.5, y: -0.1 },
+          { x: 0.4, y: -0.45 },
+          { x: 0, y: 0 },
+        ];
+        steps.forEach((pt, idx) => {
+          window.setTimeout(() => {
+            applyAmbientGaze(pt, pt.x * 8);
+            if (idx === steps.length - 1) setFireflyActive(false);
+          }, idx * 850);
+        });
+      }
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [pageHidden, settingsOpen, rpsOverlay, machine.state, machine.sequenceId, dispatchRoboState, applyAmbientGaze]);
+
+  // Pomodoro Focus Buddy countdown ticker
+  useEffect(() => {
+    if (focusSeconds <= 0) return;
+    const id = window.setInterval(() => {
+      setFocusSeconds((prev) => {
+        if (prev <= 1) {
+          playRoboSound('proud', settingsRef.current.soundEnabled);
+          speakRoboVoice('Focus session complete! Great job!', settingsRef.current.soundEnabled);
+          dispatchRoboState('proud', {
+            isUserInteraction: true,
+            force: true,
+            triggerSource: 'Focus complete!',
+          });
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [focusSeconds, dispatchRoboState]);
 
   // 1. Motion Sensors Hook
   const motion = useMotionSensors({
@@ -708,12 +789,127 @@ export function App() {
     [dispatchRoboState]
   );
 
+  // High-accuracy MediaPipe AI Face Expressions (Smile, Angry, Surprised, Wink, Kiss)
+  const handleAiExpression = useCallback(
+    (payload: AiExpressionPayload) => {
+      switch (payload.expression) {
+        case 'happy':
+          dispatchRoboState('happy', {
+            isUserInteraction: true,
+            antennaTwitch: true,
+            awardBond: 1,
+            visionEvent: 'happy_face',
+            triggerSource: 'Happy smile!',
+          });
+          break;
+        case 'angry':
+          dispatchRoboState('angry', {
+            isUserInteraction: true,
+            antennaTwitch: true,
+            visionEvent: 'angry_face',
+            triggerSource: 'Angry face!',
+          });
+          break;
+        case 'surprised':
+          dispatchRoboState('surprised', {
+            isUserInteraction: true,
+            antennaTwitch: true,
+            triggerSource: 'Whoa! Surprised!',
+          });
+          break;
+        case 'wink':
+          dispatchRoboState('winking', {
+            isUserInteraction: true,
+            awardBond: 1,
+            triggerSource: 'Winked at me!',
+          });
+          break;
+        case 'kiss':
+          dispatchRoboState('kiss', {
+            isUserInteraction: true,
+            awardBond: 2,
+            triggerSource: 'Blowing kisses!',
+          });
+          break;
+      }
+    },
+    [dispatchRoboState]
+  );
+
+  // High-accuracy MediaPipe Left/Right Hand Gestures (Wave, 👍, ✌️, ✊, 🤟)
+  const handleAiGesture = useCallback(
+    (payload: AiGesturePayload) => {
+      const { gesture, handSide } = payload;
+      if (handSide !== 'none') {
+        setWaveSide(handSide);
+      }
+      switch (gesture) {
+        case 'open_palm':
+          dispatchRoboState('waving', {
+            isUserInteraction: true,
+            antennaTwitch: true,
+            awardBond: 1,
+            visionEvent: 'wave_detected',
+            triggerSource:
+              handSide === 'both'
+                ? 'Both hands up!'
+                : handSide === 'left'
+                  ? 'Left hand wave!'
+                  : 'Right hand wave!',
+          });
+          break;
+        case 'thumb_up':
+          dispatchRoboState('proud', {
+            isUserInteraction: true,
+            antennaTwitch: true,
+            awardBond: 2,
+            triggerSource: 'Thumbs up! 👍',
+          });
+          break;
+        case 'victory':
+          dispatchRoboState('playful', {
+            isUserInteraction: true,
+            antennaTwitch: true,
+            awardBond: 1,
+            triggerSource: 'Peace sign! ✌️',
+          });
+          break;
+        case 'closed_fist':
+          dispatchRoboState('happy', {
+            isUserInteraction: true,
+            antennaTwitch: true,
+            awardBond: 1,
+            triggerSource: 'Fist bump! ✊',
+          });
+          break;
+        case 'i_love_you':
+          dispatchRoboState('kiss', {
+            isUserInteraction: true,
+            awardBond: 2,
+            triggerSource: 'Love sign! 🤟',
+          });
+          break;
+        case 'thumb_down':
+          dispatchRoboState('pouting', {
+            isUserInteraction: true,
+            triggerSource: 'Aww, thumbs down!',
+          });
+          break;
+        default:
+          break;
+      }
+    },
+    [dispatchRoboState]
+  );
+
   const camera = useCameraVision({
     enabled: settings.cameraEnabled,
     paused: pageHidden,
     faceProfiles,
     onGaze: applyAmbientGaze,
     onEvent: handleVisionEvent,
+    onAiExpression: handleAiExpression,
+    onAiGesture: handleAiGesture,
     onPersonDetected: handlePersonDetected,
   });
 
@@ -798,6 +994,8 @@ export function App() {
   const wakeLock = useWakeLock(settings.wakeLockEnabled && !pageHidden);
   const pwa = usePWAInstall();
 
+  const focusTimeLabel = focusSeconds > 0 ? formatFocusCountdown(focusSeconds) : null;
+
   // Compute live Mood, Seeing & Thinking companion status
   const companionMind = useMemo(
     () =>
@@ -811,6 +1009,8 @@ export function App() {
         lastTriggerSource,
         recognizedPerson: camera.recognizedName,
         greetingBanner,
+        fireflyActive,
+        focusTimeLabel,
         sequenceId: machine.sequenceId,
       }),
     [
@@ -820,6 +1020,8 @@ export function App() {
       camera.sceneSummary,
       camera.recognizedName,
       greetingBanner,
+      fireflyActive,
+      focusTimeLabel,
       lastVisionEvent,
       voice.status,
       voice.lastHeardWord,
@@ -1043,6 +1245,62 @@ export function App() {
     [showNotice]
   );
 
+  // Camera Rock-Paper-Scissors Mini-Game (3..2..1 -> reads your live ✊/✋/✌️ gesture!)
+  const handleStartRpsGame = useCallback(() => {
+    bumpControlsVisibility();
+    const soundOn = settingsRef.current.soundEnabled;
+    setRpsOverlay({ phase: 'countdown', countdown: 3, roboEmoji: '?', userEmoji: '?', label: '' });
+    playRoboSound('rps_tick', soundOn);
+
+    window.setTimeout(() => {
+      setRpsOverlay({ phase: 'countdown', countdown: 2, roboEmoji: '?', userEmoji: '?', label: '' });
+      playRoboSound('rps_tick', soundOn);
+    }, 900);
+
+    window.setTimeout(() => {
+      setRpsOverlay({ phase: 'countdown', countdown: 1, roboEmoji: '?', userEmoji: '?', label: '' });
+      playRoboSound('rps_tick', soundOn);
+    }, 1800);
+
+    window.setTimeout(() => {
+      const roboMove = pickRoboRpsMove();
+      const detectedUserMove = gestureToRpsMove(camera.getLatestHandGesture()) ?? pickRoboRpsMove();
+      const outcome = evaluateRpsOutcome(detectedUserMove, roboMove);
+      const label = outcome === 'win' ? 'YOU WIN!' : outcome === 'lose' ? 'ROBO WINS!' : 'DRAW!';
+      setRpsOverlay({
+        phase: 'reveal',
+        countdown: 0,
+        roboEmoji: rpsMoveEmoji(roboMove),
+        userEmoji: rpsMoveEmoji(detectedUserMove),
+        label,
+      });
+      if (outcome === 'win') {
+        playRoboSound('rps_lose', soundOn);
+        dispatchRoboState('pouting', { isUserInteraction: true, force: true, triggerSource: 'You won RPS!' });
+      } else if (outcome === 'lose') {
+        playRoboSound('rps_win', soundOn);
+        dispatchRoboState('proud', { isUserInteraction: true, force: true, awardBond: 2, triggerSource: 'Robo won RPS!' });
+      } else {
+        playRoboSound('happy', soundOn);
+        dispatchRoboState('happy', { isUserInteraction: true, force: true, triggerSource: 'RPS Draw!' });
+      }
+      window.setTimeout(() => setRpsOverlay(null), 2800);
+    }, 2700);
+  }, [bumpControlsVisibility, camera, dispatchRoboState]);
+
+  const handleToggleFocusTimer = useCallback(() => {
+    bumpControlsVisibility();
+    setFocusSeconds((prev) => {
+      if (prev > 0) {
+        showNotice('Focus timer stopped');
+        return 0;
+      }
+      showNotice('Focus Buddy started — 25 min');
+      playRoboSound('greeting', settingsRef.current.soundEnabled);
+      return 25 * 60;
+    });
+  }, [bumpControlsVisibility, showNotice]);
+
   const handlePreviewVisionEvent = useCallback(
     (event: Exclude<VisionEventKind, 'none'>) => {
       bumpControlsVisibility();
@@ -1194,14 +1452,25 @@ export function App() {
       recent.push(now);
       tapStreakRef.current = recent;
 
-      if (recent.length >= 3) {
+      if (recent.length >= 5) {
         tapStreakRef.current = [];
+        dispatchRoboState('pouting', {
+          isUserInteraction: true,
+          gaze: { x: 0, y: 0 },
+          antennaTwitch: true,
+          triggerSource: 'Too many pokes!',
+          visionEvent: 'none',
+        });
+        return;
+      }
+
+      if (recent.length === 3) {
         dispatchRoboState('playful', {
           isUserInteraction: true,
           gaze: { x: 0, y: 0 },
           antennaTwitch: true,
           awardBond: 1,
-          triggerSource: 'Rapid tickle taps!',
+          triggerSource: 'Tickle taps!',
           visionEvent: 'none',
         });
         return;
@@ -1308,7 +1577,11 @@ export function App() {
         accentTheme={settings.accentTheme}
         scale={settings.scale}
         gaze={machine.gaze}
+        headRoll={headRoll}
         waveSide={waveSide}
+        fireflyActive={fireflyActive}
+        rpsOverlay={rpsOverlay}
+        focusTimeLabel={focusTimeLabel}
         antennaTwitch={machine.antennaTwitch}
         physicsPose={physicsPose}
         pixelDrift={pixelDrift}
@@ -1361,10 +1634,12 @@ export function App() {
         motionHasData={motion.hasReceivedSensorData}
         cameraSupported={camera.supported}
         cameraStatus={camera.status}
+        visionAiMode={camera.aiMode}
         faceVisible={camera.faceVisible}
         cameraSceneSummary={camera.sceneSummary}
         faceProfiles={faceProfiles}
         recognizedName={camera.recognizedName}
+        focusActive={focusSeconds > 0}
         micSupported={voice.micSupported}
         speechSupported={voice.speechSupported}
         micStatus={voice.status}
@@ -1384,6 +1659,8 @@ export function App() {
         onToggleCamera={handleToggleCamera}
         onToggleMic={handleToggleMic}
         onToggleClockMode={handleToggleClockMode}
+        onStartRpsGame={handleStartRpsGame}
+        onToggleFocusTimer={handleToggleFocusTimer}
         onSaveFaceProfile={handleSaveFaceProfile}
         onRemoveFaceProfile={handleRemoveFaceProfile}
         onPreviewVisionEvent={handlePreviewVisionEvent}

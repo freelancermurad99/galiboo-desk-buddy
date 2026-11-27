@@ -20,6 +20,8 @@ export interface CompanionMindInput {
   lastTriggerSource: string | null;
   recognizedPerson?: string | null;
   greetingBanner?: string | null;
+  fireflyActive?: boolean;
+  focusTimeLabel?: string | null;
   sequenceId: number;
 }
 
@@ -43,12 +45,16 @@ export function computeCompanionMind(input: CompanionMindInput): CompanionMindSn
     lastTriggerSource,
     recognizedPerson,
     greetingBanner,
+    fireflyActive,
+    focusTimeLabel,
     sequenceId,
   } = input;
 
   // Short, crisp "Seeing" label
   let seeing: string;
-  if (state === 'clock') {
+  if (focusTimeLabel) {
+    seeing = `Focus ${focusTimeLabel}`;
+  } else if (state === 'clock') {
     seeing = 'Visor clock';
   } else if (state === 'startled' || state === 'falling' || state === 'recovering') {
     seeing = 'Shake detected';
@@ -60,6 +66,20 @@ export function computeCompanionMind(input: CompanionMindInput): CompanionMindSn
     seeing = 'Dark room';
   } else if (state === 'angry') {
     seeing = 'Angry face';
+  } else if (state === 'pouting') {
+    seeing = 'Too many pokes!';
+  } else if (state === 'proud') {
+    seeing = lastTriggerSource ?? 'Awesome!';
+  } else if (state === 'winking') {
+    seeing = 'Saw your wink!';
+  } else if (state === 'kiss') {
+    seeing = 'Blowing kisses!';
+  } else if (state === 'sneezing') {
+    seeing = 'Dusty air...';
+  } else if (state === 'yawning') {
+    seeing = 'Big stretch';
+  } else if (fireflyActive) {
+    seeing = 'Glowing firefly!';
   } else if (state === 'searching') {
     seeing = 'Scanning room';
   } else if (state === 'waving' && lastVisionEvent === 'wave_detected') {
@@ -94,6 +114,15 @@ export function computeCompanionMind(input: CompanionMindInput): CompanionMindSn
     };
   }
 
+  if (fireflyActive && (state === 'idle' || state === 'curious')) {
+    return {
+      moodLabel: 'Playful',
+      moodTone: 'star',
+      seeing: 'Glowing firefly!',
+      thinking: 'Ooh, shiny bug!',
+    };
+  }
+
   switch (state) {
     case 'clock':
       return {
@@ -121,6 +150,54 @@ export function computeCompanionMind(input: CompanionMindInput): CompanionMindSn
           ['Whoa, chill out!', 'Why so angry?', 'Deep breath!'],
           sequenceId
         ),
+      };
+    case 'pouting':
+      return {
+        moodLabel: 'Pouting',
+        moodTone: 'alert',
+        seeing,
+        thinking: pickThought(
+          ['Hmph! Stop poking!', 'Hey! Rub my head!', 'Meanie! Hmph!'],
+          sequenceId
+        ),
+      };
+    case 'proud':
+      return {
+        moodLabel: 'Proud!',
+        moodTone: 'star',
+        seeing,
+        thinking: pickThought(
+          ['Yay! Awesome!', 'Nailed it!', 'Super cool!'],
+          sequenceId
+        ),
+      };
+    case 'winking':
+      return {
+        moodLabel: 'Winking',
+        moodTone: 'joy',
+        seeing,
+        thinking: 'Wink right back!',
+      };
+    case 'kiss':
+      return {
+        moodLabel: 'Blushing',
+        moodTone: 'love',
+        seeing,
+        thinking: 'Aww, mwah!',
+      };
+    case 'sneezing':
+      return {
+        moodLabel: 'Achoo!',
+        moodTone: 'curious',
+        seeing,
+        thinking: 'Achoo! Excuse me!',
+      };
+    case 'yawning':
+      return {
+        moodLabel: 'Yawning',
+        moodTone: 'cozy',
+        seeing,
+        thinking: 'Hwaaa... comfy.',
       };
     case 'dazzled':
       return {
@@ -235,20 +312,22 @@ export function computeCompanionMind(input: CompanionMindInput): CompanionMindSn
         moodLabel: 'Sleepy',
         moodTone: 'cozy',
         seeing,
-        thinking: 'Zzz... sleepy.',
+        thinking: 'Zzz... dreaming.',
       };
     case 'blink':
     case 'idle':
     default:
       return {
-        moodLabel: cameraActive ? 'Watching' : 'Relaxed',
-        moodTone: 'calm',
+        moodLabel: focusTimeLabel ? 'Focus Buddy' : cameraActive ? 'Watching' : 'Relaxed',
+        moodTone: focusTimeLabel ? 'star' : 'calm',
         seeing,
-        thinking: cameraActive
-          ? recognizedPerson
-            ? `Hanging with ${recognizedPerson}`
-            : 'Following your eyes'
-          : 'Ready to play!',
+        thinking: focusTimeLabel
+          ? 'You got this!'
+          : cameraActive
+            ? recognizedPerson
+              ? `Hanging with ${recognizedPerson}`
+              : 'Following your eyes'
+            : 'Ready to play!',
       };
   }
 }

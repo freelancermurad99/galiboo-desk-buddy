@@ -9,6 +9,12 @@ export type RoboState =
   | 'shy'
   | 'happy'
   | 'angry'
+  | 'pouting'
+  | 'proud'
+  | 'winking'
+  | 'kiss'
+  | 'sneezing'
+  | 'yawning'
   | 'waving'
   | 'dancing'
   | 'playful'
@@ -99,6 +105,42 @@ export const STATE_DEFINITIONS: Record<RoboState, StateDefinition> = {
     priority: 5,
     durationMs: 2100,
     cooldownMs: 1200,
+    nextState: 'idle',
+  },
+  pouting: {
+    priority: 5,
+    durationMs: 2600,
+    cooldownMs: 1500,
+    nextState: 'idle',
+  },
+  proud: {
+    priority: 5,
+    durationMs: 2400,
+    cooldownMs: 900,
+    nextState: 'idle',
+  },
+  winking: {
+    priority: 4,
+    durationMs: 1400,
+    cooldownMs: 900,
+    nextState: 'idle',
+  },
+  kiss: {
+    priority: 5,
+    durationMs: 2200,
+    cooldownMs: 1100,
+    nextState: 'idle',
+  },
+  sneezing: {
+    priority: 3,
+    durationMs: 1700,
+    cooldownMs: 5000,
+    nextState: 'idle',
+  },
+  yawning: {
+    priority: 3,
+    durationMs: 2400,
+    cooldownMs: 6000,
     nextState: 'idle',
   },
   playful: {

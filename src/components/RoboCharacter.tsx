@@ -14,13 +14,25 @@ export interface ClockDisplayData {
   dateLabel: string;
 }
 
+export interface RpsVisorOverlay {
+  phase: 'countdown' | 'reveal';
+  countdown: number;
+  roboEmoji: string;
+  userEmoji: string;
+  label: string;
+}
+
 interface RoboCharacterProps {
   state: RoboState;
   displayMode: DisplayMode;
   accentTheme: AccentTheme;
   scale: number;
   gaze: GazeVector;
+  headRoll?: number;
   waveSide?: WaveSide;
+  fireflyActive?: boolean;
+  rpsOverlay?: RpsVisorOverlay | null;
+  focusTimeLabel?: string | null;
   antennaTwitch: boolean;
   physicsPose: PhysicsPose;
   pixelDrift: { x: number; y: number };
@@ -43,9 +55,11 @@ function getMouthPath(state: RoboState, subPhase: PhysicsPose['subPhase']): stri
   }
   switch (state) {
     case 'galiboo_special':
+    case 'proud':
       return 'M 119 152 Q 140 175 161 152';
     case 'happy':
     case 'waving':
+    case 'winking':
       return 'M 122 154 Q 140 171 158 154';
     case 'dancing':
     case 'playful':
@@ -53,6 +67,12 @@ function getMouthPath(state: RoboState, subPhase: PhysicsPose['subPhase']): stri
     case 'affectionate':
     case 'shy':
       return 'M 127 156 Q 140 167 153 156';
+    case 'kiss':
+      return 'M 135 156 Q 140 152 145 156 Q 140 161 135 156';
+    case 'yawning':
+      return 'M 131 157 A 9 11 0 1 0 149 157 A 9 11 0 1 0 131 157';
+    case 'sneezing':
+      return 'M 129 159 Q 135 153 140 159 Q 145 153 151 159';
     case 'listening':
     case 'curious':
     case 'searching':
@@ -60,6 +80,7 @@ function getMouthPath(state: RoboState, subPhase: PhysicsPose['subPhase']): stri
     case 'surprised':
       return 'M 134 157 A 6 7 0 1 0 146 157 A 6 7 0 1 0 134 157';
     case 'angry':
+    case 'pouting':
       return 'M 124 162 Q 140 151 156 162';
     case 'dazzled':
     case 'startled':
@@ -84,7 +105,11 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
   accentTheme,
   scale,
   gaze,
+  headRoll = 0,
   waveSide = 'right',
+  fireflyActive = false,
+  rpsOverlay = null,
+  focusTimeLabel = null,
   antennaTwitch,
   physicsPose,
   pixelDrift,
@@ -102,24 +127,27 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
   const palette = ACCENT_PALETTES[accentTheme] ?? ACCENT_PALETTES.cyan;
   const isMinimal = displayMode === 'minimal';
   const isPhysicsActive = !physicsPose.done;
-  const isSpecial = state === 'galiboo_special';
+  const isSpecial = state === 'galiboo_special' || state === 'proud';
   const isClock = state === 'clock';
 
   // Instant, expressive eye & head tracking (locked centered in Visor Clock mode)
-  const eyeOffsetX = isClock ? 0 : gaze.x * (reducedMotion ? 5 : 13);
-  const eyeOffsetY = isClock ? 0 : gaze.y * (reducedMotion ? 3 : 8);
+  const eyeOffsetX = isClock || rpsOverlay ? 0 : gaze.x * (reducedMotion ? 5 : 13);
+  const eyeOffsetY = isClock || rpsOverlay ? 0 : gaze.y * (reducedMotion ? 3 : 8);
   const headShiftX = isClock || reducedMotion || isPhysicsActive ? 0 : gaze.x * 6;
   const headShiftY = isClock || reducedMotion || isPhysicsActive ? 0 : gaze.y * 3.5;
 
-  // Head tilt mirrors the user's head turn & tilt immediately
+  // Head tilt mirrors the user's 3D head roll & turn in real time
   let headTilt = 0;
   if (isPhysicsActive) {
     headTilt = physicsPose.headLag;
   } else if (!reducedMotion && !isClock) {
-    if (state === 'curious' || state === 'listening') headTilt = gaze.x * 12 || (gaze.x >= 0 ? 8 : -8);
-    else if (state === 'sleepy' || state === 'cozy') headTilt = -4;
-    else if (state === 'affectionate' || state === 'shy') headTilt = 5 + gaze.x * 5;
+    if (Math.abs(headRoll) > 2.5) headTilt = Math.max(-20, Math.min(20, headRoll * 0.85));
+    else if (state === 'curious' || state === 'listening') headTilt = gaze.x * 12 || (gaze.x >= 0 ? 8 : -8);
+    else if (state === 'sleepy' || state === 'cozy' || state === 'yawning') headTilt = -5;
+    else if (state === 'affectionate' || state === 'shy' || state === 'kiss') headTilt = 5 + gaze.x * 5;
     else if (state === 'waving') headTilt = waveSide === 'left' ? 6 : -6;
+    else if (state === 'pouting') headTilt = -9;
+    else if (state === 'sneezing') headTilt = 10;
     else if (state === 'dazzled') headTilt = -7;
     else if (state === 'angry') headTilt = gaze.x * 6;
     else headTilt = gaze.x * 11;
@@ -413,7 +441,7 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
       );
     }
 
-    if (state === 'angry') {
+    if (state === 'angry' || state === 'pouting') {
       return (
         <>
           <path
@@ -434,6 +462,52 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
           />
           <rect x="165" y="122" width="24" height="18" rx="9" fill="#FBBF24" />
           <circle cx="177" cy="129" r="3.5" fill="#FFFFFF" />
+        </>
+      );
+    }
+
+    if (state === 'proud') {
+      return (
+        <g className="robo-star-pulse">
+          <path d="M 87 128 Q 103 108 119 128" fill="none" stroke="#FDE68A" strokeWidth="6.5" strokeLinecap="round" />
+          <path d="M 161 128 Q 177 108 193 128" fill="none" stroke="#FDE68A" strokeWidth="6.5" strokeLinecap="round" />
+        </g>
+      );
+    }
+
+    if (state === 'winking') {
+      return (
+        <>
+          <rect x="89" y="108" width="28" height="32" rx="14" fill={palette.primary} />
+          <circle cx="97" cy="117" r="4.5" fill={palette.bright} />
+          <path d="M 162 125 Q 177 112 192 125" fill="none" stroke={palette.bright} strokeWidth="6.5" strokeLinecap="round" />
+        </>
+      );
+    }
+
+    if (state === 'kiss') {
+      return (
+        <>
+          <path d="M 88 127 Q 103 113 118 127" fill="none" stroke={palette.cheek} strokeWidth="6" strokeLinecap="round" />
+          <path d="M 162 127 Q 177 113 192 127" fill="none" stroke={palette.cheek} strokeWidth="6" strokeLinecap="round" />
+        </>
+      );
+    }
+
+    if (state === 'sneezing') {
+      return (
+        <>
+          <path d="M 89 114 L 115 124 L 89 134" fill="none" stroke={palette.bright} strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M 191 114 L 165 124 L 191 134" fill="none" stroke={palette.bright} strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+        </>
+      );
+    }
+
+    if (state === 'yawning') {
+      return (
+        <>
+          <path d="M 88 124 Q 103 132 118 124" fill="none" stroke={palette.primary} strokeWidth="5.5" strokeLinecap="round" />
+          <path d="M 162 124 Q 177 132 192 124" fill="none" stroke={palette.primary} strokeWidth="5.5" strokeLinecap="round" />
         </>
       );
     }
@@ -994,7 +1068,52 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
                   />
                 )}
 
-                {isClock ? (
+                {rpsOverlay ? (
+                  /* ROCK-PAPER-SCISSORS MINI-GAME VISOR */
+                  <g data-part="rps-visor">
+                    <rect x="68" y="88" width="144" height="88" rx="28" fill="transparent" />
+                    {rpsOverlay.phase === 'countdown' ? (
+                      <>
+                        <text
+                          x="140"
+                          y="138"
+                          textAnchor="middle"
+                          fontSize="40"
+                          fontWeight="800"
+                          fill="#FDE68A"
+                        >
+                          {rpsOverlay.countdown}
+                        </text>
+                        <text
+                          x="140"
+                          y="162"
+                          textAnchor="middle"
+                          fontSize="10.5"
+                          fontWeight="600"
+                          fill={palette.primary}
+                        >
+                          SHOW ✊ ✋ ✌️
+                        </text>
+                      </>
+                    ) : (
+                      <>
+                        <text x="140" y="135" textAnchor="middle" fontSize="28">
+                          {rpsOverlay.roboEmoji} vs {rpsOverlay.userEmoji}
+                        </text>
+                        <text
+                          x="140"
+                          y="161"
+                          textAnchor="middle"
+                          fontSize="12"
+                          fontWeight="700"
+                          fill="#FDE68A"
+                        >
+                          {rpsOverlay.label}
+                        </text>
+                      </>
+                    )}
+                  </g>
+                ) : isClock ? (
                   /* LIVE OLED VISOR DESK CLOCK */
                   <g
                     data-part="visor-clock"
@@ -1149,19 +1268,66 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
                     <g data-part="mouth">
                       <path
                         d={mouthPath}
-                        fill={mouthFill}
-                        stroke={isSpecial ? '#FDE68A' : palette.primary}
+                        fill={state === 'yawning' ? '#0F172A' : mouthFill}
+                        stroke={isSpecial ? '#FDE68A' : state === 'kiss' ? palette.cheek : palette.primary}
                         strokeWidth="4.5"
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       />
                     </g>
+
+                    {/* Live OLED Music Equalizer Bars (dancing or music detected) */}
+                    {(state === 'dancing' || (micActive && audioLevel > 0.14)) && (
+                      <g data-part="eq-bars" opacity="0.85">
+                        {[0, 1, 2, 3, 4, 5, 6].map((idx) => {
+                          const barH = Math.max(4, Math.min(18, 5 + ((idx * 5 + Math.round(audioLevel * 40)) % 14)));
+                          return (
+                            <rect
+                              key={idx}
+                              x={106 + idx * 10}
+                              y={173 - barH}
+                              width="5"
+                              height={barH}
+                              rx="2.5"
+                              fill={idx % 2 === 0 ? palette.primary : palette.bright}
+                            />
+                          );
+                        })}
+                      </g>
+                    )}
                   </>
                 )}
               </g>
 
+              {/* OLED Visual FX: Anger Vein 💢, Sweat Drop 💧, Kiss Hearts, Firefly */}
+              {(state === 'angry' || state === 'pouting') && (
+                <g data-part="anger-vein" className="robo-star-pulse" pointerEvents="none">
+                  <text x="212" y="76" fontSize="20">💢</text>
+                </g>
+              )}
+
+              {(state === 'surprised' || state === 'startled') && (
+                <g data-part="sweat-drop" className="robo-float-glyph" pointerEvents="none">
+                  <text x="214" y="82" fontSize="18">💧</text>
+                </g>
+              )}
+
+              {state === 'kiss' && (
+                <g data-part="kiss-hearts" className="robo-float-glyph" pointerEvents="none">
+                  <text x="208" y="78" fontSize="18" fill={palette.cheek}>♥</text>
+                  <text x="54" y="74" fontSize="14" fill="#FDE68A">♥</text>
+                </g>
+              )}
+
+              {fireflyActive && (
+                <g data-part="oled-firefly" className="robo-float-glyph" pointerEvents="none">
+                  <circle cx={140 + gaze.x * 78} cy={62 + gaze.y * 28} r="9" fill="#FDE68A" opacity="0.22" />
+                  <circle cx={140 + gaze.x * 78} cy={62 + gaze.y * 28} r="3.5" fill="#FEF08A" />
+                </g>
+              )}
+
               {/* Floating Expressive OLED Glyphs */}
-              {state === 'galiboo_special' && (
+              {(state === 'galiboo_special' || state === 'proud') && (
                 <g data-part="galiboo-stars" className="robo-float-glyph" pointerEvents="none">
                   <path
                     d="M 56 66 L 59 73 L 66 76 L 59 79 L 56 86 L 53 79 L 46 76 L 53 73 Z"
@@ -1260,15 +1426,15 @@ export const RoboCharacter: React.FC<RoboCharacterProps> = ({
         </div>
       </div>
 
-      {/* Subtle signature whisper exclusively when called by name "Galiboo!" */}
+      {/* Focus Buddy Timer or Galiboo Signature Whisper */}
       <div
         aria-hidden="true"
         className={`pointer-events-none mt-2 text-xs font-medium tracking-wide transition-opacity duration-300 ${
-          isSpecial ? 'opacity-90' : 'opacity-0'
+          focusTimeLabel || isSpecial ? 'opacity-95' : 'opacity-0'
         }`}
-        style={{ color: palette.bright }}
+        style={{ color: focusTimeLabel ? '#FDE68A' : palette.bright }}
       >
-        Galiboo ✦
+        {focusTimeLabel ? `⏱ Focus ${focusTimeLabel}` : 'Galiboo ✦'}
       </div>
     </div>
   );

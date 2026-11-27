@@ -1,6 +1,12 @@
 export type RoboSoundKind =
   | 'happy'
   | 'angry'
+  | 'pouting'
+  | 'proud'
+  | 'winking'
+  | 'kiss'
+  | 'sneezing'
+  | 'yawning'
   | 'playful'
   | 'affectionate'
   | 'surprised'
@@ -14,6 +20,9 @@ export type RoboSoundKind =
   | 'shy'
   | 'searching'
   | 'greeting'
+  | 'rps_tick'
+  | 'rps_win'
+  | 'rps_lose'
   | 'galiboo_special';
 
 let sharedAudioCtx: AudioContext | null = null;
@@ -85,6 +94,9 @@ function playTone(
   osc.stop(now + duration + 0.02);
 }
 
+/**
+ * Eilik / Vector-inspired emotive robo-gibberish synth sound effects.
+ */
 export function playRoboSound(kind: RoboSoundKind, enabled: boolean): void {
   if (!enabled) {
     return;
@@ -98,21 +110,62 @@ export function playRoboSound(kind: RoboSoundKind, enabled: boolean): void {
   try {
     switch (kind) {
       case 'happy':
-        playTone(ctx, destination, 520, 820, 0, 0.13, 'triangle', 0.28);
-        playTone(ctx, destination, 760, 1120, 0.1, 0.16, 'sine', 0.3);
+        // Cute "bi-boop!" chirp
+        playTone(ctx, destination, 520, 840, 0, 0.11, 'triangle', 0.28);
+        playTone(ctx, destination, 760, 1180, 0.1, 0.15, 'sine', 0.3);
         break;
       case 'angry':
-        playTone(ctx, destination, 240, 155, 0, 0.16, 'sawtooth', 0.22);
-        playTone(ctx, destination, 200, 130, 0.14, 0.18, 'triangle', 0.26);
+        // Playful low "grr-boop!"
+        playTone(ctx, destination, 240, 145, 0, 0.16, 'sawtooth', 0.22);
+        playTone(ctx, destination, 195, 125, 0.15, 0.18, 'triangle', 0.26);
+        break;
+      case 'pouting':
+        // Cute Eilik "hmph!" pout
+        playTone(ctx, destination, 420, 260, 0, 0.13, 'triangle', 0.26);
+        playTone(ctx, destination, 290, 210, 0.15, 0.18, 'sine', 0.24);
+        break;
+      case 'proud':
+      case 'rps_win':
+        // Triumphant "ta-da-daa!" fanfare
+        playTone(ctx, destination, 523.25, 659.25, 0, 0.1, 'triangle', 0.28);
+        playTone(ctx, destination, 659.25, 783.99, 0.1, 0.1, 'triangle', 0.28);
+        playTone(ctx, destination, 783.99, 1046.5, 0.2, 0.22, 'sine', 0.32);
+        break;
+      case 'rps_lose':
+        playTone(ctx, destination, 440, 349, 0, 0.14, 'triangle', 0.24);
+        playTone(ctx, destination, 349, 261.6, 0.14, 0.22, 'sine', 0.24);
+        break;
+      case 'rps_tick':
+        playTone(ctx, destination, 720, 880, 0, 0.08, 'sine', 0.24);
+        break;
+      case 'winking':
+        playTone(ctx, destination, 680, 1020, 0, 0.09, 'sine', 0.26);
+        break;
+      case 'kiss':
+        // Cute "mwah!" pop
+        playTone(ctx, destination, 560, 960, 0, 0.08, 'sine', 0.28);
+        playTone(ctx, destination, 920, 620, 0.09, 0.12, 'triangle', 0.24);
+        break;
+      case 'sneezing':
+        // Cute "ah... choo!"
+        playTone(ctx, destination, 380, 640, 0, 0.18, 'sine', 0.22);
+        playTone(ctx, destination, 960, 320, 0.22, 0.14, 'sawtooth', 0.24);
+        playTone(ctx, destination, 540, 680, 0.4, 0.09, 'sine', 0.2);
+        break;
+      case 'yawning':
+        // Gentle descending "hwaaa..."
+        playTone(ctx, destination, 460, 290, 0, 0.42, 'sine', 0.2);
+        playTone(ctx, destination, 310, 240, 0.38, 0.28, 'sine', 0.18);
         break;
       case 'greeting':
         playTone(ctx, destination, 587.33, 783.99, 0, 0.12, 'sine', 0.28);
         playTone(ctx, destination, 783.99, 1046.5, 0.1, 0.16, 'triangle', 0.26);
         break;
       case 'playful':
-        playTone(ctx, destination, 640, 900, 0, 0.085, 'triangle', 0.26);
+        // Cute "whee-he-he!"
+        playTone(ctx, destination, 640, 920, 0, 0.085, 'triangle', 0.26);
         playTone(ctx, destination, 840, 620, 0.09, 0.085, 'triangle', 0.26);
-        playTone(ctx, destination, 700, 1040, 0.18, 0.12, 'sine', 0.28);
+        playTone(ctx, destination, 700, 1080, 0.18, 0.12, 'sine', 0.28);
         break;
       case 'affectionate':
         playTone(ctx, destination, 440, 587, 0, 0.2, 'sine', 0.26);
@@ -159,7 +212,6 @@ export function playRoboSound(kind: RoboSoundKind, enabled: boolean): void {
         playTone(ctx, destination, 659, 880, 0.24, 0.14, 'sine', 0.3);
         break;
       case 'galiboo_special':
-        // Signature 4-note ascending "Ga-li-boo!" melodic chime
         playTone(ctx, destination, 523.25, 587.33, 0, 0.12, 'triangle', 0.3);
         playTone(ctx, destination, 659.25, 783.99, 0.1, 0.13, 'triangle', 0.3);
         playTone(ctx, destination, 783.99, 1046.5, 0.21, 0.2, 'sine', 0.32);

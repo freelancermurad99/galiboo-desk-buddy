@@ -5,12 +5,17 @@ import {
   type FaceBox,
   type FaceProfile,
 } from '../core/faceProfiles';
+import {
+  createMediaPipeEngine,
+  type HandGestureKind,
+  type MediaPipeEngineHandle,
+  type MediaPipeExpression,
+} from '../core/mediapipeVision';
 import type { GazeVector } from '../core/stateMachine';
 import {
   analyzeVisionFrame,
   buildSceneSummary,
   createWaveTrackerState,
-  estimateFacialExpression,
   evaluateVisionInteraction,
   type FaceZone,
   type FacialExpression,
@@ -19,10 +24,7 @@ import {
 } from '../core/visionEngine';
 
 export type CameraStatus = 'idle' | 'requesting' | 'active' | 'denied' | 'unsupported';
-
-interface BrowserFaceDetector {
-  detect(source: HTMLVideoElement | HTMLCanvasElement): Promise<Array<{ boundingBox: DOMRectReadOnly }>>;
-}
+export type VisionAiMode = 'local' | 'loading' | 'mediapipe';
 
 export interface VisionEventPayload {
   event: Exclude<VisionEventKind, 'none'>;
@@ -32,12 +34,25 @@ export interface VisionEventPayload {
   sceneSummary: string;
 }
 
+export interface AiGesturePayload {
+  gesture: Exclude<HandGestureKind, 'none'>;
+  handSide: WaveSide;
+  pointerX: number | null;
+  pointerY: number | null;
+}
+
+export interface AiExpressionPayload {
+  expression: Exclude<MediaPipeExpression, 'neutral'>;
+}
+
 interface UseCameraVisionOptions {
   enabled: boolean;
   paused: boolean;
   faceProfiles: FaceProfile[];
-  onGaze: (gaze: GazeVector) => void;
+  onGaze: (gaze: GazeVector, headRoll?: number) => void;
   onEvent: (payload: VisionEventPayload) => void;
+  onAiGesture?: (payload: AiGesturePayload) => void;
+  onAiExpression?: (payload: AiExpressionPayload) => void;
   onPersonDetected?: (personName: string | null) => void;
 }
 
@@ -50,6 +65,8 @@ export function useCameraVision({
   faceProfiles,
   onGaze,
   onEvent,
+  onAiGesture,
+  onAiExpression,
   onPersonDetected,
 }: UseCameraVisionOptions) {
   const [supported] = useState<boolean>(() => {
@@ -60,31 +77,53 @@ export function useCameraVision({
   });
 
   const [status, setStatus] = useState<CameraStatus>(() => (supported ? 'idle' : 'unsupported'));
+  const [aiMode, setAiMode] = useState<VisionAiMode>('local');
   const [faceVisible, setFaceVisible] = useState(false);
   const [sceneSummary, setSceneSummary] = useState<string | null>(null);
   const [recognizedName, setRecognizedName] = useState<string | null>(null);
 
   const onGazeRef = useRef(onGaze);
   const onEventRef = useRef(onEvent);
+  const onAiGestureRef = useRef(onAiGesture);
+  const onAiExpressionRef = useRef(onAiExpression);
   const onPersonRef = useRef(onPersonDetected);
   const profilesRef = useRef(faceProfiles);
+
   const streamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mpEngineRef = useRef<MediaPipeEngineHandle | null>(null);
+  const mpLoadingRef = useRef(false);
+
   const prevLumaRef = useRef<Uint8Array | null>(null);
   const trackerRef = useRef(createWaveTrackerState());
   const intervalRef = useRef<number | null>(null);
   const lastSummaryRef = useRef<string | null>(null);
   const latestDescriptorRef = useRef<number[] | null>(null);
+  const latestHandGestureRef = useRef<HandGestureKind>('none');
   const lastRecognizedRef = useRef<string | null>(null);
   const lastPersonGreetedAtRef = useRef<Map<string, number>>(new Map());
   const faceAbsentFramesRef = useRef(0);
 
+  // Cooldowns for MediaPipe AI expressions & hand gestures
+  const lastAiExprRef = useRef<{ expr: MediaPipeExpression; count: number; firedAt: number }>({
+    expr: 'neutral',
+    count: 0,
+    firedAt: -Infinity,
+  });
+  const lastAiGestureRef = useRef<{ gesture: HandGestureKind; count: number; firedAt: number }>({
+    gesture: 'none',
+    count: 0,
+    firedAt: -Infinity,
+  });
+
   useEffect(() => {
     onGazeRef.current = onGaze;
     onEventRef.current = onEvent;
+    onAiGestureRef.current = onAiGesture;
+    onAiExpressionRef.current = onAiExpression;
     onPersonRef.current = onPersonDetected;
-  }, [onGaze, onEvent, onPersonDetected]);
+  }, [onGaze, onEvent, onAiGesture, onAiExpression, onPersonDetected]);
 
   useEffect(() => {
     profilesRef.current = faceProfiles;
@@ -108,6 +147,7 @@ export function useCameraVision({
     prevLumaRef.current = null;
     lastSummaryRef.current = null;
     latestDescriptorRef.current = null;
+    latestHandGestureRef.current = 'none';
     lastRecognizedRef.current = null;
     setFaceVisible(false);
     setSceneSummary(null);
@@ -116,6 +156,10 @@ export function useCameraVision({
 
   const captureFaceDescriptor = useCallback((): number[] | null => {
     return latestDescriptorRef.current;
+  }, []);
+
+  const getLatestHandGesture = useCallback((): HandGestureKind => {
+    return latestHandGestureRef.current;
   }, []);
 
   const startCamera = useCallback(async (): Promise<CameraStatus> => {
@@ -131,9 +175,9 @@ export function useCameraVision({
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: 'user',
-          width: { ideal: 160 },
-          height: { ideal: 120 },
-          frameRate: { ideal: 15, max: 20 },
+          width: { ideal: 320 },
+          height: { ideal: 240 },
+          frameRate: { ideal: 20, max: 24 },
         },
         audio: false,
       });
@@ -154,14 +198,20 @@ export function useCameraVision({
         canvasRef.current = canvas;
       }
 
-      const FaceDetectorCtor = (
-        window as unknown as {
-          FaceDetector?: new (opts?: { fastMode?: boolean; maxDetectedFaces?: number }) => BrowserFaceDetector;
-        }
-      ).FaceDetector;
-      const nativeDetector = FaceDetectorCtor
-        ? new FaceDetectorCtor({ fastMode: true, maxDetectedFaces: 1 })
-        : null;
+      // Warm up Google MediaPipe FaceLandmarker + GestureRecognizer in background (100% on-device WASM)
+      if (!mpEngineRef.current && !mpLoadingRef.current) {
+        mpLoadingRef.current = true;
+        setAiMode('loading');
+        void createMediaPipeEngine().then((engine) => {
+          mpLoadingRef.current = false;
+          if (engine) {
+            mpEngineRef.current = engine;
+            setAiMode('mediapipe');
+          } else {
+            setAiMode('local');
+          }
+        });
+      }
 
       trackerRef.current = createWaveTrackerState();
       prevLumaRef.current = null;
@@ -169,8 +219,7 @@ export function useCameraVision({
       setStatus('active');
       setSceneSummary('Watching...');
 
-      // Snappy ~13fps loop for immediate head, eye, expression & gesture tracking
-      intervalRef.current = window.setInterval(async () => {
+      intervalRef.current = window.setInterval(() => {
         const vid = videoRef.current;
         const canvas = canvasRef.current;
         if (!vid || !canvas || vid.readyState < 2 || document.hidden) {
@@ -190,56 +239,119 @@ export function useCameraVision({
         );
         prevLumaRef.current = luma;
 
+        const now = performance.now();
         let activeFaceBox: FaceBox | null = analysis.faceBox ?? null;
+        let headRoll = 0;
+        let aiHandledGaze = false;
 
-        // Upgrade face coordinates & box with native FaceDetector when supported in Chromium
-        if (nativeDetector && analysis.lighting !== 'dark') {
-          try {
-            const faces = await nativeDetector.detect(canvas);
-            if (faces.length > 0) {
-              const box = faces[0].boundingBox;
-              activeFaceBox = {
-                x: box.x,
-                y: box.y,
-                w: box.width,
-                h: box.height,
-              };
-              const cx = (box.x + box.width / 2) / SAMPLE_W;
-              const cy = (box.y + box.height / 2) / SAMPLE_H;
-              const areaRatio = (box.width * box.height) / (SAMPLE_W * SAMPLE_H);
-              const nx = Math.max(-1, Math.min(1, (0.5 - cx) * 2));
-              const ny = Math.max(-1, Math.min(1, (cy - 0.5) * 2));
-              const zone: FaceZone = nx < -0.26 ? 'left' : nx > 0.26 ? 'right' : 'center';
-              const expr = estimateFacialExpression(luma, SAMPLE_W, SAMPLE_H, activeFaceBox);
+        // 1. High-accuracy MediaPipe AI Vision (52 ARKit Blendshapes + 3D Head Pose + Left/Right Hand Gestures)
+        const mp = mpEngineRef.current;
+        if (mp && analysis.lighting !== 'dark') {
+          const mpRes = mp.processVideoFrame(vid, now, SAMPLE_W, SAMPLE_H);
+          if (mpRes) {
+            latestHandGestureRef.current = mpRes.hand.gesture;
+
+            // Follow-the-Finger when pointing!
+            if (
+              mpRes.hand.gesture === 'pointing_up' &&
+              mpRes.hand.pointerX !== null &&
+              mpRes.hand.pointerY !== null
+            ) {
+              aiHandledGaze = true;
+              onGazeRef.current(
+                { x: mpRes.hand.pointerX, y: mpRes.hand.pointerY },
+                mpRes.hand.pointerX * 10
+              );
+            }
+
+            if (mpRes.faceDetected) {
+              activeFaceBox = mpRes.faceBox;
+              const zone: FaceZone =
+                mpRes.faceX < -0.26 ? 'left' : mpRes.faceX > 0.26 ? 'right' : 'center';
 
               analysis.faceDetected = true;
-              analysis.faceX = nx;
-              analysis.faceY = ny;
+              analysis.faceX = mpRes.faceX;
+              analysis.faceY = mpRes.faceY;
               analysis.faceZone = zone;
-              analysis.faceBox = activeFaceBox;
-              analysis.expression = expr;
-              analysis.faceCoverage = areaRatio;
-              analysis.isCloseUp = areaRatio >= 0.24;
+              analysis.faceBox = mpRes.faceBox;
+              analysis.isCloseUp = mpRes.isCloseUp;
+              analysis.expression =
+                mpRes.expression === 'happy' || mpRes.expression === 'angry'
+                  ? mpRes.expression
+                  : 'neutral';
+              headRoll = mpRes.headPose.roll;
+
+              // Combine head yaw + face screen position for ultra-responsive 1:1 head & eye mirroring
+              if (!aiHandledGaze) {
+                aiHandledGaze = true;
+                const combinedX = Math.max(
+                  -1,
+                  Math.min(1, mpRes.faceX * 0.6 + mpRes.headPose.yaw * 0.75)
+                );
+                const combinedY = Math.max(
+                  -0.85,
+                  Math.min(0.85, mpRes.faceY * 0.55 + mpRes.headPose.pitch * 0.7)
+                );
+                onGazeRef.current({ x: combinedX, y: combinedY }, headRoll);
+              }
+
+              // Debounced MediaPipe AI expression triggers (Smile, Angry, Surprised, Wink, Kiss)
+              const exprTrack = lastAiExprRef.current;
+              if (mpRes.expression !== 'neutral') {
+                if (exprTrack.expr === mpRes.expression) {
+                  exprTrack.count += 1;
+                } else {
+                  exprTrack.expr = mpRes.expression;
+                  exprTrack.count = 1;
+                }
+                if (exprTrack.count >= 3 && now - exprTrack.firedAt >= 3200) {
+                  exprTrack.firedAt = now;
+                  exprTrack.count = 0;
+                  onAiExpressionRef.current?.({ expression: mpRes.expression });
+                }
+              } else {
+                exprTrack.count = 0;
+              }
+
               analysis.sceneSummary = buildSceneSummary({
                 lighting: analysis.lighting,
                 warmth: analysis.warmth,
                 faceDetected: true,
                 faceZone: zone,
-                isCloseUp: analysis.isCloseUp,
+                isCloseUp: mpRes.isCloseUp,
                 motionScore: analysis.motionScore,
-                expression: expr,
+                expression: analysis.expression,
               });
             }
-          } catch {
-            // Fall back cleanly to pixel skin/motion analysis
+
+            // Debounced MediaPipe Left/Right Hand Gesture triggers
+            if (mpRes.hand.gesture !== 'none') {
+              const gTrack = lastAiGestureRef.current;
+              if (gTrack.gesture === mpRes.hand.gesture) {
+                gTrack.count += 1;
+              } else {
+                gTrack.gesture = mpRes.hand.gesture;
+                gTrack.count = 1;
+              }
+              if (gTrack.count >= 3 && now - gTrack.firedAt >= 2600) {
+                gTrack.firedAt = now;
+                gTrack.count = 0;
+                onAiGestureRef.current?.({
+                  gesture: mpRes.hand.gesture,
+                  handSide: mpRes.hand.handSide,
+                  pointerX: mpRes.hand.pointerX,
+                  pointerY: mpRes.hand.pointerY,
+                });
+              }
+            } else {
+              lastAiGestureRef.current.count = 0;
+            }
           }
         }
 
         setFaceVisible(analysis.faceDetected);
 
-        const now = performance.now();
-
-        // On-device local face descriptor extraction & person recognition
+        // 2. On-device local face descriptor extraction & person recognition
         if (analysis.faceDetected && activeFaceBox) {
           faceAbsentFramesRef.current = 0;
           const descriptor = extractFaceDescriptor(frame.data, SAMPLE_W, SAMPLE_H, activeFaceBox);
@@ -255,7 +367,6 @@ export function useCameraVision({
 
             const personKey = matchedName ? matchedName.toLowerCase() : '__guest__';
             const lastGreeted = lastPersonGreetedAtRef.current.get(personKey) ?? -Infinity;
-            // Greet immediately if this person hasn't been greeted in the last 25 seconds
             if (now - lastGreeted >= 25_000) {
               lastPersonGreetedAtRef.current.set(personKey, now);
               onPersonRef.current?.(matchedName);
@@ -272,6 +383,7 @@ export function useCameraVision({
           }
         }
 
+        // 3. Ambient room lighting, motion & fallback pixel vision events
         const result = evaluateVisionInteraction(trackerRef.current, analysis, now);
         trackerRef.current = result.nextTracker;
 
@@ -280,17 +392,27 @@ export function useCameraVision({
           setSceneSummary(result.sceneSummary);
         }
 
-        if (result.gaze) {
-          onGazeRef.current(result.gaze);
+        if (!aiHandledGaze && result.gaze) {
+          onGazeRef.current(result.gaze, headRoll);
         }
+
+        // When MediaPipe is active, let MediaPipe handle expression & hand events accurately
+        // while keeping room-lighting, close-up, peek, face-left & sudden-motion events
         if (result.event !== 'none') {
-          onEventRef.current({
-            event: result.event,
-            faceX: analysis.faceX,
-            waveSide: result.waveSide,
-            expression: result.expression,
-            sceneSummary: result.sceneSummary,
-          });
+          const skipPixelDuplicate =
+            Boolean(mp) &&
+            (result.event === 'happy_face' ||
+              result.event === 'angry_face' ||
+              result.event === 'wave_detected');
+          if (!skipPixelDuplicate) {
+            onEventRef.current({
+              event: result.event,
+              faceX: analysis.faceX,
+              waveSide: result.waveSide,
+              expression: result.expression,
+              sceneSummary: result.sceneSummary,
+            });
+          }
         }
       }, 75);
 
@@ -332,16 +454,22 @@ export function useCameraVision({
   }, [enabled, paused, status, startCamera, stopCamera]);
 
   useEffect(() => {
-    return () => stopCamera();
+    return () => {
+      stopCamera();
+      mpEngineRef.current?.dispose();
+      mpEngineRef.current = null;
+    };
   }, [stopCamera]);
 
   return {
     supported,
     status,
+    aiMode,
     faceVisible,
     sceneSummary,
     recognizedName,
     captureFaceDescriptor,
+    getLatestHandGesture,
     requestCamera: startCamera,
     stopCamera,
   };

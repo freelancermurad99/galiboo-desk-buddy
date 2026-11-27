@@ -2,6 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeCompanionMind } from './companionMind';
 import {
+  classifyBlendshapes,
+  classifyHandGestures,
+  extractHeadPoseFromMatrix,
+} from './mediapipeVision';
+import {
+  evaluateRpsOutcome,
+  formatFocusCountdown,
+  gestureToRpsMove,
+  pickAutonomousPetAction,
+} from './petBehaviors';
+import {
   extractFaceDescriptor,
   loadFaceProfiles,
   matchFaceProfile,
@@ -474,4 +485,66 @@ test('faceProfiles extracts descriptors, persists profiles, and matches recogniz
   });
   assert.equal(greetingMind.thinking, 'Hi Galib! How are you?');
   assert.equal(greetingMind.moodLabel, 'Hi Galib!');
+});
+
+test('mediapipeVision classifies blendshapes, 3D head pose, and mirrored left/right hand gestures', () => {
+  assert.equal(
+    classifyBlendshapes([
+      { categoryName: 'mouthSmileLeft', score: 0.72 },
+      { categoryName: 'mouthSmileRight', score: 0.68 },
+    ]),
+    'happy'
+  );
+  assert.equal(
+    classifyBlendshapes([
+      { categoryName: 'browDownLeft', score: 0.55 },
+      { categoryName: 'browDownRight', score: 0.52 },
+    ]),
+    'angry'
+  );
+  assert.equal(
+    classifyBlendshapes([
+      { categoryName: 'eyeBlinkLeft', score: 0.78 },
+      { categoryName: 'eyeBlinkRight', score: 0.08 },
+    ]),
+    'wink'
+  );
+  assert.equal(
+    classifyBlendshapes([{ categoryName: 'mouthPucker', score: 0.71 }]),
+    'kiss'
+  );
+
+  const identityMatrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const pose = extractHeadPoseFromMatrix(identityMatrix);
+  assert.equal(pose.yaw, 0);
+  assert.equal(pose.pitch, 0);
+  assert.equal(pose.roll, 0);
+
+  const hand = classifyHandGestures({
+    gestures: [[{ categoryName: 'Thumb_Up', score: 0.91 }]],
+    handednesses: [[{ categoryName: 'Right', score: 0.95 }]],
+    landmarks: [
+      Array.from({ length: 21 }, (_, idx) => ({
+        x: idx === 8 ? 0.25 : 0.7,
+        y: idx === 8 ? 0.3 : 0.6,
+        z: 0,
+      })),
+    ],
+  });
+  assert.equal(hand.gesture, 'thumb_up');
+  assert.equal(hand.handSide, 'left');
+  assert.equal(hand.handsCount, 1);
+});
+
+test('petBehaviors evaluates Rock-Paper-Scissors, focus timer formatting, and spontaneous actions', () => {
+  assert.equal(gestureToRpsMove('closed_fist'), 'rock');
+  assert.equal(gestureToRpsMove('open_palm'), 'paper');
+  assert.equal(gestureToRpsMove('victory'), 'scissors');
+  assert.equal(evaluateRpsOutcome('rock', 'scissors'), 'win');
+  assert.equal(evaluateRpsOutcome('rock', 'paper'), 'lose');
+  assert.equal(evaluateRpsOutcome('paper', 'paper'), 'draw');
+  assert.equal(formatFocusCountdown(125), '02:05');
+  assert.equal(pickAutonomousPetAction(() => 0.1), 'firefly');
+  assert.equal(pickAutonomousPetAction(() => 0.5), 'sneeze');
+  assert.equal(pickAutonomousPetAction(() => 0.8), 'yawn');
 });
